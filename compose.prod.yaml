@@ -1,0 +1,25 @@
+name: tgcn-production
+
+x-production: &production
+  image: "${APP_IMAGE:?Set APP_IMAGE to the registry repository}@${APP_IMAGE_DIGEST:?Set APP_IMAGE_DIGEST to sha256 followed by the digest}"
+  pull_policy: always
+
+services:
+  db:
+    restart: unless-stopped
+  api:
+    <<: *production
+    restart: unless-stopped
+  consumer:
+    <<: *production
+  worker:
+    <<: *production
+    restart: unless-stopped
+  migrate:
+    <<: *production
+  insert:
+    <<: *production
+
+volumes:
+  pgdata:
+    name: tgcn-production-db

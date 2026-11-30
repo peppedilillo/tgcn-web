@@ -1,0 +1,255 @@
+"""Claim and parse circular revisions from the PostgreSQL queue."""
+
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
+import logging
+from threading import Event
+
+import openai
+from sqlalchemy import Connection, Engine, text
+from sqlalchemy.exc import DBAPIError
+from tgcn import Circular, Output
+from tgcn.llm import ModelOutputError
+
+from .db import temporary_database_error
+from .records import Revision, store_parse
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class QueueSettings:
+    """Timing and attempt limits for workers sharing a queue."""
+
+    max_attempts: int = 3
+    lease_seconds: float = 120
+    heartbeat_seconds: float = 30
+    retry_seconds: float = 30
+    poll_seconds: float = 1
+
+
+@dataclass(frozen=True)
+class Job:
+    """A job and the revision associated with the current claim."""
+
+    id: int
+    circular_id: int
+    attempts: int
+    revision: Revision
+
+
+def log_transition(
+    job_id: int, external_id: int, version: int, attempt: int, status: str, *, error=None, retry_at=None
+) -> None:
+    """Log the identity and outcome of a committed job transition."""
+    logger.log(
+        logging.WARNING if error else logging.INFO,
+        "job_id=%s circular_id=%s version=%s attempt=%s status=%s error=%s retry_at=%s",
+        job_id, external_id, version, attempt, status, error, retry_at,
+    )
+
+
+def _log(job: Job, status: str, *, error=None, retry_at=None) -> None:
+    """Log a transition for a loaded job."""
+    log_transition(job.id, job.revision.external_id, job.revision.version, job.attempts, status,
+                   error=error, retry_at=retry_at)
+
+
+def _load_job(connection: Connection, job_id: int, circular_id: int, attempts: int) -> Job:
+    """Load the immutable revision associated with a job."""
+    source = connection.execute(text("""
+        SELECT external_id AS "circularId", version, event_id AS "eventId",
+               subject, body, submitter, created_on AS "createdOn"
+        FROM circulars WHERE id = :id
+    """), {"id": circular_id}).mappings().one()
+    return Job(job_id, circular_id, attempts, Revision.model_validate(source))
+
+
+def _fail_locked(connection: Connection, job: Job, error: str, retry: bool, settings: QueueSettings):
+    """Update an already locked job to failed or schedule its next attempt."""
+    retry = retry and job.attempts < settings.max_attempts
+    return connection.execute(text("""
+        UPDATE jobs
+        SET status = :status, last_error = :error, claim_expires_at = NULL,
+            next_attempt_at = CASE WHEN :retry THEN clock_timestamp() + :delay * interval '1 second' END
+        WHERE id = :id
+        RETURNING status, next_attempt_at
+    """), {
+        "id": job.id, "status": "pending" if retry else "failed", "error": error, "retry": retry,
+        "delay": settings.retry_seconds * 2 ** (job.attempts - 1),
+    }).one()
+
+
+def recover_expired(engine: Engine, settings: QueueSettings) -> bool:
+    """Record one expired claim as a failed attempt."""
+    error = "claim expired before the worker recorded an outcome"
+    with engine.begin() as connection:
+        row = connection.execute(text("""
+            SELECT id, circular_id, attempts FROM jobs
+            WHERE status = 'running' AND claim_expires_at <= clock_timestamp()
+            ORDER BY claim_expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+        """)).one_or_none()
+        if row is None:
+            return False
+        job = _load_job(connection, *row)
+        status, retry_at = _fail_locked(connection, job, error, True, settings)
+    _log(job, status, error=error, retry_at=retry_at)
+    return True
+
+
+def claim(engine: Engine, settings: QueueSettings) -> Job | None:
+    """Claim one due job and commit before handing it to the parser."""
+    with engine.begin() as connection:
+        row = connection.execute(text("""
+            WITH due AS (
+                SELECT id FROM jobs
+                WHERE status = 'pending' AND next_attempt_at <= clock_timestamp()
+                ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE jobs SET status = 'running', attempts = attempts + 1,
+                claim_expires_at = clock_timestamp() + :lease * interval '1 second',
+                next_attempt_at = NULL
+            FROM due WHERE jobs.id = due.id
+            RETURNING jobs.id, circular_id, attempts
+        """), {"lease": settings.lease_seconds}).one_or_none()
+        if row is None:
+            return None
+        job = _load_job(connection, *row)
+    _log(job, "running")
+    return job
+
+
+def _lock_current(connection: Connection, job: Job) -> bool:
+    """Lock the claim and check expiry after obtaining the row lock."""
+    params = {"id": job.id, "attempts": job.attempts}
+    locked = connection.execute(text("""
+        SELECT id FROM jobs
+        WHERE id = :id AND status = 'running' AND attempts = :attempts
+        FOR UPDATE
+    """), params).scalar_one_or_none()
+    if locked is None:
+        return False
+    return connection.execute(text("""
+        SELECT claim_expires_at > clock_timestamp() FROM jobs WHERE id = :id
+    """), params).scalar_one()
+
+
+def renew(engine: Engine, job: Job, settings: QueueSettings) -> bool:
+    """Extend a live claim belonging to this attempt."""
+    with engine.begin() as connection:
+        if not _lock_current(connection, job):
+            return False
+        connection.execute(text("""
+            UPDATE jobs SET claim_expires_at = clock_timestamp() + :lease * interval '1 second'
+            WHERE id = :id
+        """), {"id": job.id, "lease": settings.lease_seconds})
+    return True
+
+
+def complete(engine: Engine, job: Job, output: Output) -> bool:
+    """Save an output and finish its still-current claim atomically."""
+    if (output.info.circularId, output.info.circular_version) != (job.revision.external_id, job.revision.version):
+        raise ValueError("parser output circular ID or version does not match the claimed revision")
+    payload = output.to_json()
+    with engine.begin() as connection:
+        if not _lock_current(connection, job):
+            return False
+        store_parse(connection, job.circular_id, output, payload)
+        connection.execute(text("""
+            UPDATE jobs SET status = 'done', claim_expires_at = NULL WHERE id = :id
+        """), {"id": job.id})
+    _log(job, "done")
+    return True
+
+
+def fail(engine: Engine, job: Job, error: Exception, settings: QueueSettings) -> bool:
+    """Record a parser error for the still-current claim."""
+    message = f"{type(error).__name__}: {error}".replace("\x00", "\\x00")
+    message = message.encode("utf-8", errors="backslashreplace").decode("utf-8")
+    retry = isinstance(error, (openai.APIConnectionError, ModelOutputError)) or (
+        isinstance(error, openai.APIStatusError) and (error.status_code in {408, 409, 429} or error.status_code >= 500)
+    )
+    with engine.begin() as connection:
+        if not _lock_current(connection, job):
+            return False
+        status, retry_at = _fail_locked(connection, job, message, retry, settings)
+    _log(job, status, error=message, retry_at=retry_at)
+    return True
+
+
+def _keep_claim(engine: Engine, job: Job, settings: QueueSettings) -> bool:
+    """Retry transient heartbeat failures until the claim is renewed or lost."""
+    while True:
+        try:
+            return renew(engine, job, settings)
+        except DBAPIError as error:
+            if not temporary_database_error(error):
+                raise
+            logger.warning("database error renewing job_id=%s attempt=%s: %s", job.id, job.attempts, error)
+            Event().wait(settings.poll_seconds)
+
+
+def _save_outcome(engine: Engine, job: Job, result: Future[Output], settings: QueueSettings) -> None:
+    """Save the parser outcome, retaining it during transient database errors."""
+    try:
+        output = result.result()
+        error = None
+    except Exception as parser_error:
+        output, error = None, parser_error
+
+    while True:
+        try:
+            if error is not None:
+                saved = fail(engine, job, error, settings)
+            else:
+                try:
+                    saved = complete(engine, job, output)
+                except (ValueError, DBAPIError) as output_error:
+                    if isinstance(output_error, DBAPIError) and (
+                        temporary_database_error(output_error)
+                        or not (getattr(output_error.orig, "sqlstate", None) or "").startswith("22")
+                    ):
+                        raise
+                    error = output_error
+                    continue
+            if not saved:
+                logger.warning("claim lost for job_id=%s attempt=%s", job.id, job.attempts)
+            return
+        except DBAPIError as database_error:
+            if not temporary_database_error(database_error):
+                raise
+            logger.warning("database error saving job_id=%s attempt=%s: %s", job.id, job.attempts, database_error)
+            Event().wait(settings.poll_seconds)
+            if not _keep_claim(engine, job, settings):
+                logger.warning("claim lost for job_id=%s attempt=%s", job.id, job.attempts)
+                return
+
+
+def run_worker(
+    engine: Engine, parse: Callable[[Circular], Output], stop: Event, settings: QueueSettings = QueueSettings()
+) -> None:
+    """Run a worker until asked to stop, renewing claims during parser calls."""
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="parser") as executor:
+        while not stop.is_set():
+            try:
+                recover_expired(engine, settings)
+                job = claim(engine, settings)
+            except DBAPIError as error:
+                if not temporary_database_error(error):
+                    raise
+                logger.warning("database error polling jobs: %s", error)
+                stop.wait(settings.poll_seconds)
+                continue
+            if job is None:
+                stop.wait(settings.poll_seconds)
+                continue
+
+            result = executor.submit(parse, job.revision.to_circular())
+            while not wait([result], timeout=settings.heartbeat_seconds, return_when=FIRST_COMPLETED).done:
+                if not _keep_claim(engine, job, settings):
+                    logger.warning("claim lost for job_id=%s attempt=%s", job.id, job.attempts)
+                    wait([result])
+                    break
+            else:
+                _save_outcome(engine, job, result, settings)

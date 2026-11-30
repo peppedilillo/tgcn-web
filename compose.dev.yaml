@@ -1,0 +1,29 @@
+name: tgcn-development
+
+x-development: &development
+  build:
+    context: .
+    target: development
+
+services:
+  api:
+    <<: *development
+    command: ["tgcn-web", "api", "--reload"]
+    volumes: &source
+      - ./src:/app/src:ro
+  consumer:
+    <<: *development
+    volumes: *source
+  worker:
+    <<: *development
+    volumes: *source
+  migrate:
+    <<: *development
+    volumes: *source
+  insert:
+    <<: *development
+    volumes: *source
+
+volumes:
+  pgdata:
+    name: tgcn-development-db

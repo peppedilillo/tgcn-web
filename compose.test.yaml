@@ -1,0 +1,45 @@
+name: tgcn-test
+
+services:
+  db:
+    environment: &test-database
+      POSTGRES_HOST: db
+      POSTGRES_DB: tgcn_test
+      POSTGRES_USER: tgcn_test
+      POSTGRES_PASSWORD: tgcn_test
+    volumes: !reset []
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  kafka:
+    image: apache/kafka:4.1.1
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  tests:
+    image: tgcn-web:test
+    build:
+      context: .
+      target: development
+    environment:
+      <<: *test-database
+      TEST_DATABASE_URL: postgresql+psycopg://tgcn_test:tgcn_test@db/tgcn_test
+      TEST_KAFKA_BOOTSTRAP: kafka:9092
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    command: ["pytest", "-q"]

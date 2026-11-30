@@ -1,0 +1,67 @@
+x-app: &app
+  image: tgcn-web:development
+  depends_on:
+    db:
+      condition: service_healthy
+  environment: &database
+    POSTGRES_HOST: db
+    POSTGRES_DB: ${POSTGRES_DB:-tgcn}
+    POSTGRES_USER: ${POSTGRES_USER:-tgcn}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+
+services:
+  db:
+    image: postgres:17-bookworm
+    environment: *database
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    <<: *app
+    command: ["tgcn-web", "api"]
+    ports:
+      - "${API_ADDR:-127.0.0.1}:${API_PORT:-8000}:8000"
+
+  consumer:
+    <<: *app
+    command: ["tgcn-web", "consumer"]
+    environment:
+      <<: *database
+      KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka.gcn.nasa.gov:9092}
+      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-SASL_SSL}
+      GCN_CLIENT_ID: ${GCN_CLIENT_ID:-}
+      GCN_CLIENT_SECRET: ${GCN_CLIENT_SECRET:-}
+
+  worker:
+    <<: *app
+    command: ["tgcn-web", "worker"]
+    environment:
+      <<: *database
+      TGCN_CONFIG: /config/tgcn-config.json
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    volumes:
+      - type: bind
+        source: ./tgcn-config.json
+        target: /config/tgcn-config.json
+        read_only: true
+        bind:
+          create_host_path: false
+
+  migrate:
+    <<: *app
+    command: ["tgcn-web", "migrate"]
+    profiles: [tools]
+
+  insert:
+    <<: *app
+    command: ["insert", "/data/circulars.jsonl", "/data/parsed.jsonl"]
+    profiles: [tools]
+
+volumes:
+  pgdata:
