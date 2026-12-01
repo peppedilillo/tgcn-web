@@ -3,11 +3,18 @@
 from dataclasses import dataclass
 from decimal import Decimal
 import json
+import logging
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, Field
-from sqlalchemy import Connection, text
-from tgcn import Circular, Output
+from pydantic import AfterValidator
+from pydantic import BaseModel
+from pydantic import Field
+from sqlalchemy import Connection
+from sqlalchemy import text
+from tgcn import Circular
+from tgcn import Output
+
+logger = logging.getLogger(__name__)
 
 BIGINT_MAX = 2**63 - 1
 type Natural = Annotated[int, Field(strict=True, ge=0, le=BIGINT_MAX)]
@@ -30,7 +37,7 @@ def _reject_json_constant(value: str) -> None:
 
 
 class Revision(BaseModel):
-    """The source fields persisted for one NASA circular revision."""
+    """The fields we keep from one NASA circular revision."""
 
     external_id: Natural = Field(alias="circularId")
     """NASA circular ID."""
@@ -50,7 +57,7 @@ class Revision(BaseModel):
     submitter: SourceText
     """Circular submitter."""
 
-    created_on: Annotated[int, Field(strict=True, ge=-2**63, le=BIGINT_MAX, alias="createdOn")]
+    created_on: Annotated[int, Field(strict=True, ge=-(2**63), le=BIGINT_MAX, alias="createdOn")]
     """Publication time in milliseconds since the Unix epoch."""
 
     @classmethod
@@ -65,6 +72,8 @@ class Revision(BaseModel):
         """
         try:
             value = json.loads(payload.decode("utf-8"), parse_constant=_reject_json_constant)
+        except RecursionError as error:
+            raise ValueError("JSON exceeds the supported nesting depth") from error
         except json.JSONDecodeError as error:
             raise ValueError(f"invalid JSON: {error}") from error
         return cls.model_validate(value)
@@ -84,7 +93,7 @@ class ParseConflict(ValueError):
 
 @dataclass(frozen=True)
 class _JsonNumber:
-    """Keep JSON number equality independent of Python boolean equality."""
+    """Wrap numbers so JSON true and 1 compare as different values."""
 
     value: Decimal
 
@@ -108,21 +117,34 @@ def store_revision(connection: Connection, revision: Revision) -> tuple[int, boo
 
     Returns:
         The revision's database ID and whether this transaction inserted it.
+
+    Raises:
+        RevisionConflict: The same ID and version have different source data.
     """
     values = revision.model_dump()
-    revision_id = connection.execute(text("""
+    revision_id = connection.execute(
+        text("""
         INSERT INTO circulars (external_id, version, event_id, subject, body, submitter, created_on)
         VALUES (:external_id, :version, :event_id, :subject, :body, :submitter, :created_on)
         ON CONFLICT (external_id, version) DO NOTHING
         RETURNING id
-    """), values).scalar_one_or_none()
+    """),
+        values,
+    ).scalar_one_or_none()
     if revision_id is not None:
         return revision_id, True
 
     # A new statement can see the row inserted by a concurrent transaction.
-    stored = connection.execute(text("""
+    stored = (
+        connection.execute(
+            text("""
         SELECT * FROM circulars WHERE external_id = :external_id AND version = :version
-    """), values).mappings().one()
+    """),
+            values,
+        )
+        .mappings()
+        .one()
+    )
     for field, value in values.items():
         if stored[field] != value:
             raise RevisionConflict(f"circular {revision.external_id} version {revision.version}: {field} differs")
@@ -136,7 +158,10 @@ def store_parse(connection: Connection, revision_id: int, output: Output, raw: s
         connection: Active transaction using read committed isolation.
         revision_id: Database ID of the corresponding circular revision.
         output: Validated output with parser provenance.
-        raw: Original serialized output.
+        raw: Original JSON text to save.
+
+    Raises:
+        ParseConflict: This parse ID has a different revision or JSON value.
     """
     values = {
         "circular_id": revision_id,
@@ -144,15 +169,42 @@ def store_parse(connection: Connection, revision_id: int, output: Output, raw: s
         "completed_at": output.info.completed_at,
         "output": raw,
     }
-    inserted = connection.execute(text("""
+    inserted = connection.execute(
+        text("""
         INSERT INTO parsed (circular_id, parse_id, completed_at, output)
         VALUES (:circular_id, :parse_id, :completed_at, CAST(:output AS json))
         ON CONFLICT (parse_id) DO NOTHING
         RETURNING id
-    """), values).scalar_one_or_none()
+    """),
+        values,
+    ).scalar_one_or_none()
     if inserted is None:
-        stored = connection.execute(text("""
+        stored = (
+            connection.execute(
+                text("""
             SELECT circular_id, CAST(output AS text) AS output FROM parsed WHERE parse_id = :parse_id
-        """), values).mappings().one()
+        """),
+                values,
+            )
+            .mappings()
+            .one()
+        )
         if stored["circular_id"] != revision_id or _json_value(stored["output"]) != _json_value(raw):
             raise ParseConflict(f"parse_id {output.info.id} already exists with a different revision or output")
+
+
+def log_transition(
+    job_id: int, external_id: int, version: int, attempt: int, status: str, *, error=None, retry_at=None
+) -> None:
+    """Log the new job status after the database commit."""
+    logger.log(
+        logging.WARNING if error else logging.INFO,
+        "job_id=%s circular_id=%s version=%s attempt=%s status=%s error=%s retry_at=%s",
+        job_id,
+        external_id,
+        version,
+        attempt,
+        status,
+        error,
+        retry_at,
+    )

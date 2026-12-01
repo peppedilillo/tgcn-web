@@ -1,14 +1,16 @@
 """Import paired NASA circulars and tgcn outputs."""
 
-import argparse
 from itertools import zip_longest
 from pathlib import Path
 
+import click
 from sqlalchemy.engine import Engine
 from tgcn import Output
 
 from .db import database
-from .records import Revision, store_parse, store_revision
+from .records import Revision
+from .records import store_parse
+from .records import store_revision
 
 
 class ImportFailure(ValueError):
@@ -16,7 +18,8 @@ class ImportFailure(ValueError):
 
 
 def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
-    """Import paired JSONL files atomically.
+    """Import circulars and their parses together. One bad pair rolls back
+    the whole import.
 
     Args:
         engine: Connection pool for the application database.
@@ -41,6 +44,8 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
                 output = Output.from_json(payload)
                 if output.info.circularId != revision.external_id:
                     raise ValueError("circularId does not match the paired output")
+                # Older outputs can omit the version. Match them to version 1
+                # and keep the original JSON as supplied.
                 version = output.info.circular_version
                 if (1 if version is None else version) != revision.version:
                     raise ValueError("version does not match the paired output's circular_version")
@@ -51,17 +56,16 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
     return line
 
 
-def main() -> None:
-    """Import paired circular and output files from the command line."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("circulars", type=Path)
-    parser.add_argument("parsed", type=Path)
-    args = parser.parse_args()
+@click.command(name="insert", context_settings={"help_option_names": ["-h", "--help"]})
+@click.argument("circulars", type=click.Path(path_type=Path))
+@click.argument("parsed", type=click.Path(path_type=Path))
+def main(circulars: Path, parsed: Path) -> None:
+    """Import paired circular and output files in JSONL format."""
     engine = database()
     try:
-        count = insert(engine, args.circulars, args.parsed)
+        count = insert(engine, circulars, parsed)
     except ImportFailure as error:
-        parser.exit(1, f"{error}\n")
+        raise click.ClickException(str(error)) from error
     finally:
         engine.dispose()
-    print(f"Imported {count} pairs")
+    click.echo(f"Imported {count} pairs")

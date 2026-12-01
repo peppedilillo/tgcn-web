@@ -4,16 +4,25 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from threading import Event
 
+from conftest import model
+from conftest import rows
+from conftest import source
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import text
+from test_consumer import eventually
 from tgcn.llm import ModelOutputError
 
-from conftest import model, rows, source
-from test_consumer import eventually
 from tgcn_web.api import create_app
-from tgcn_web.consumer import Record, ingest
-from tgcn_web.worker import QueueSettings, claim, complete, fail, recover_expired, renew, run_worker
+from tgcn_web.consumer import ingest
+from tgcn_web.consumer import Record
+from tgcn_web.worker import claim
+from tgcn_web.worker import complete
+from tgcn_web.worker import fail
+from tgcn_web.worker import QueueSettings
+from tgcn_web.worker import recover_expired
+from tgcn_web.worker import renew
+from tgcn_web.worker import run_worker
 
 
 def deliver(engine, offset=0, **fields):
@@ -80,7 +89,7 @@ def test_retry_success_or_exhaustion(engine, exhausted):
         finally:
             stop.set()
             future.result(15)
-    job, = rows(engine, "jobs")
+    (job,) = rows(engine, "jobs")
     assert job["attempts"] == 2
     assert "invalid parser response" in job["last_error"]
     assert len(rows(engine, "parsed")) == int(not exhausted)
@@ -103,3 +112,63 @@ def test_late_worker_cannot_renew_or_record_outcome(engine):
     assert not rows(engine, "parsed")
     assert complete(engine, second, model(124))
     assert "claim expired" in rows(engine, "jobs")[0]["last_error"]
+
+
+def test_unrepresentable_date_fails_before_parse(engine):
+    from unittest.mock import Mock
+
+    parse = Mock()
+    deliver(engine, createdOn=2**63 - 1)
+    stop = Event()
+    with ThreadPoolExecutor(1) as executor:
+        future = executor.submit(run_worker, engine, parse, stop, QueueSettings(poll_seconds=0.01))
+        try:
+            eventually(lambda: rows(engine, "jobs")[0]["status"] == "failed")
+        finally:
+            stop.set()
+            future.result(5)
+    parse.assert_not_called()
+    assert "OverflowError" in rows(engine, "jobs")[0]["last_error"]
+
+
+@pytest.mark.parametrize("after_failure", ["retry", "stop", "claim lost"])
+def test_worker_handles_save_interruption(engine, monkeypatch, after_failure):
+    from unittest.mock import Mock
+
+    from psycopg import OperationalError
+    from sqlalchemy.exc import DBAPIError
+
+    from tgcn_web import worker
+
+    deliver(engine)
+    stop = Event()
+    parse = Mock(return_value=model(124))
+    attempts = []
+
+    def save(engine, job, output):
+        attempts.append(job.attempts)
+        if len(attempts) == 1:
+            if after_failure == "stop":
+                stop.set()
+            if after_failure == "claim lost":
+                with engine.begin() as connection:
+                    connection.execute(text("UPDATE jobs SET claim_expires_at = clock_timestamp()"))
+            raise DBAPIError(None, None, OperationalError())
+        return complete(engine, job, output)
+
+    monkeypatch.setattr(worker, "complete", save)
+    settings = QueueSettings(poll_seconds=0.01)
+    with ThreadPoolExecutor(1) as executor:
+        future = executor.submit(run_worker, engine, parse, stop, settings)
+        try:
+            if after_failure != "stop":
+                expected = "done" if after_failure == "retry" else "pending"
+                eventually(lambda: attempts and rows(engine, "jobs")[0]["status"] == expected)
+        finally:
+            if after_failure != "stop":
+                stop.set()
+            future.result(5)
+    parse.assert_called_once()
+    assert len(rows(engine, "parsed")) == int(after_failure == "retry")
+    expected = {"retry": "done", "stop": "running", "claim lost": "pending"}
+    assert rows(engine, "jobs")[0]["status"] == expected[after_failure]

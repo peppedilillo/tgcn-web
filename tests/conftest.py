@@ -1,12 +1,14 @@
 """Isolated PostgreSQL schemas and test data for the web services."""
 
-from datetime import datetime, UTC
+from datetime import datetime
+from datetime import UTC
 import json
 import os
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
+from sqlalchemy import text
 from tgcn import Output
 
 from tgcn_web.db import migrate
@@ -39,14 +41,20 @@ def files(tmp_path):
         circulars.write_text("".join(json.dumps(source) + "\n" for source in sources))
         parsed.write_text("".join(json.dumps(output) + "\n" for output in outputs))
         return circulars, parsed
+
     return write
 
 
 def source(circular_id=121, version=1, **fields):
     """Make a realistic source circular with overridable stored fields."""
     return {
-        "circularId": circular_id, "version": version, "eventId": "e1", "subject": "Original",
-        "body": "Body", "submitter": "Author", "createdOn": 1738368000000,
+        "circularId": circular_id,
+        "version": version,
+        "eventId": "e1",
+        "subject": "Original",
+        "body": "Body",
+        "submitter": "Author",
+        "createdOn": 1738368000000,
     } | fields
 
 
@@ -54,9 +62,13 @@ def output(circular_id=121, version=1, *, completed=None):
     """Make a valid output with zero claims and a fresh parse UUID."""
     return {
         "info": {
-            "id": str(uuid4()), "circularId": circular_id, "circular_version": version,
+            "id": str(uuid4()),
+            "circularId": circular_id,
+            "circular_version": version,
             "completed_at": (completed or datetime(2026, 1, 1, tzinfo=UTC)).isoformat(),
-            "version": "0.0.1", "version_parser": "test", "calls": [],
+            "version": "0.0.1",
+            "version_parser": "test",
+            "calls": [],
         },
         "claims": [],
     }

@@ -1,132 +1,103 @@
-# tgcn web services
+# tgcn-web
 
-The API serves parsed NASA GCN Circulars. The consumer follows NASA’s
-`gcn.circulars` topic and queues each new revision for the worker. PostgreSQL
-stores the revisions, outputs, jobs, and rejected Kafka records.
+Read NASA GCN Circulars from Kafka, parse them, and serve them over HTTP.
 
-## Development
 
-Use Docker with Compose v2. Copy the development environment template and
-set a database password, a unique Kafka group ID, NASA GCN client
-credentials, and an `LLM_API_KEY` for the provider in `tgcn-config.json`.
-The worker requires this configuration file. Use a separate Kafka group
-and separate credentials for production.
+## Applications
+
+| Command | Purpose |
+| --- | --- |
+| `tgcn-web api [--reload]` | Serve the HTTP API. Use reload during development. |
+| `tgcn-web consumer [--initialize-offsets]` | Read NASA’s `gcn.circulars` topic and queue new revisions. The flag sets a new group’s starting offsets and exits. |
+| `tgcn-web worker` | Parse queued revisions using `tgcn-config.json` and save the results. |
+| `tgcn-web migrate [--configure-roles]` | Upgrade the schema. The Compose migration also sets up the reader and writer logins. |
+| `insert CIRCULARS_JSONL PARSED_JSONL` | Import matching lines from two files in one transaction. |
+
+
+## Development setup
+
+From the repository root:
 
 ```sh
 cp .env.development.example .env.development
-dc() { docker compose --env-file .env.development -f compose.yaml -f compose.dev.yaml "$@"; }
+```
 
+Set three distinct passwords in `.env.development`: `POSTGRES_PASSWORD` for
+database setup, `API_DB_PASSWORD` for the read-only API, and
+`WRITER_DB_PASSWORD` for imports, the consumer, and the worker.
+Set `GCN_CLIENT_ID` and `GCN_CLIENT_SECRET` for Kafka, and `LLM_API_KEY` for
+the parser.
+
+For the first launch, use Docker Compose v2 to initialize the Kafka position
+and start all services. Initialization skips existing Kafka records.
+
+```sh
+dc() { docker compose --env-file .env.development -f compose.yaml -f compose.dev.yaml "$@"; }
 dc build api
 dc up -d --wait db
 dc run --rm migrate
-dc up -d api
-```
-
-Source changes reload the development API and are picked up by the consumer
-and worker when they restart. The API listens at `http://127.0.0.1:8000` by
-default. Set `API_ADDR` and `API_PORT` to change the host binding.
-
-## Backfill and live ingestion
-
-If you have historical data, mount the directory containing the paired
-`circulars.jsonl` and `parsed.jsonl` files after migrating the database.
-Each pair must belong to the same NASA circular revision and each output
-must be serialized in the `tgcn.Output` format.
-
-```sh
-dc run --rm -v "$PWD/data:/data:ro" insert
-```
-
-An import reports the first failing line and rolls back all its changes.
-Successful imports preserve each parse and create no jobs.
-
-For a **new Kafka group**, initialize the live starting offsets once.
-Initialization commits the end of each partition. Circulars published before
-that boundary are available to the service through backfill.
-
-```sh
+# you should run with --initiallize-offsets every time you start a new group 
 dc run --rm consumer tgcn-web consumer --initialize-offsets
-dc up -d consumer worker
-dc logs -f consumer worker
+dc up -d --wait api consumer worker
+curl --retry 5 --retry-connrefused http://127.0.0.1:8000/circulars/available
 ```
 
-Use one consumer instance per environment. On normal starts, including after
-upgrades, use `dc up -d consumer worker`. The consumer resumes the group's
-committed offsets. Use the same group ID across deployments of that
-environment.
+The API returns `[]` until circulars have been received and parsed. The
+development API reloads when you edit the source. Set `API_ADDR` and `API_PORT`
+to change the host address and port.
 
-If a partition offset is missing or invalid, keep the consumer stopped.
-The error identifies the topic, partition, committed position, and available
-bounds when known. Check consumer logs and describe the group with the Kafka
-CLI using a client configuration for NASA GCN. Recover the affected circulars
-from retained Kafka records or the NASA circular archive. Produce paired
-parser outputs and import them for any recovered revisions that need parses.
-Then set each affected partition to the first offset that still needs to be
-consumed. Inspect the dry-run output before applying the reset.
+On later starts, resume from the saved Kafka position without initializing:
 
 ```sh
-kafka-consumer-groups.sh --bootstrap-server kafka.gcn.nasa.gov:9092 \
-  --command-config gcn-client.properties --group "$GROUP_ID" --describe
-
-kafka-consumer-groups.sh --bootstrap-server kafka.gcn.nasa.gov:9092 \
-  --command-config gcn-client.properties --group "$GROUP_ID" --reset-offsets \
-  --topic "gcn.circulars:$PARTITION" --to-offset "$NEXT_OFFSET" --dry-run
+dc up -d --wait api consumer worker
 ```
 
-Apply the reviewed reset with `--execute` in place of `--dry-run`, then
-start the consumer normally. Use the
-[NASA Kafka client setup](https://gcn.nasa.gov/docs/client) for the client
-properties.
+### Running tests
 
-## Production VM
+```sh
+docker compose -f compose.yaml -f compose.test.yaml run --build --rm tests
+docker compose -f compose.yaml -f compose.test.yaml down
+```
+## Production setup
 
-Build and publish the runtime image to a registry accessible from the VM.
+Build for the VM’s platform. Replace `REGISTRY/tgcn-web:VERSION` with your image tag:
 
 ```sh
 docker build --target runtime -t REGISTRY/tgcn-web:VERSION .
 docker push REGISTRY/tgcn-web:VERSION
 ```
 
-Copy `compose.yaml`, `compose.prod.yaml`, `tgcn-config.json`, and the
-production environment template to the VM. Set `APP_IMAGE` to the registry
-repository and `APP_IMAGE_DIGEST` to the published `sha256:…` digest. Set the
-production database password, Kafka group and credentials, LLM key, and API
-host binding. The worker's mounted configuration and any backfill files must
-be readable by container UID 10001.
+Copy `compose.yaml`, `compose.prod.yaml`, `tgcn-config.json`, and
+`.env.production.example` to the VM. Copy the template to `.env.production`
+and fill in the production credentials. Set `APP_IMAGE` to the repository
+without a tag and `APP_IMAGE_DIGEST` to the published `sha256:…` digest.
+Set `GCN_CLIENT_ID` and `GCN_CLIENT_SECRET` for Kafka, and `LLM_API_KEY` for
+the parser.
+The worker configuration and import files must be readable by UID 10001.
+
+For the first launch, initialize the Kafka position and start all services.
+Initialization skips existing Kafka records.
 
 ```sh
-cp .env.production.example .env.production
 dc() { docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
-
 dc pull api consumer worker migrate insert
 dc up -d --wait db
 dc run --rm migrate
-dc up -d api
+# you should run with --initiallize-offsets every time you start a new group 
+dc run --rm consumer tgcn-web consumer --initialize-offsets
+dc up -d --wait api consumer worker
 ```
 
-Use the backfill and live-ingestion commands above with this production
-`dc` function. PostgreSQL data stays in the `tgcn-production-db` named
-volume across container replacements.
+Use this `dc` for imports and live ingestion on the VM. Data persists in
+`tgcn-production-db`.
 
-## API
-
-| Request | Successful response |
-| --- | --- |
-| `GET /circulars/121` | One `tgcn.Output` for the latest revision. Returns 404 if that revision has no parse or the circular is unknown. |
-| `GET /circulars?eventId=GRB%20260101A` | An array of outputs for the event, ordered by NASA circular ID. |
-| `GET /circulars/available` | An array of half-open circular ID ranges. For example, `[[7,10],[12,13]]` includes 7, 8, 9, and 12. |
-
-## Tests
-
-Run pytest against the isolated PostgreSQL and Kafka services. The tests
-create their own database schemas and Kafka topics. Parser calls use
-test doubles.
+On later starts, resume from the saved Kafka position without initializing:
 
 ```sh
-docker compose -f compose.yaml -f compose.test.yaml run --build --rm tests
-docker compose -f compose.yaml -f compose.test.yaml down
+dc up -d --wait api consumer worker
 ```
 
-To run pytest against existing test instances, set `TEST_DATABASE_URL` and
-`TEST_KAFKA_BOOTSTRAP`. The test credentials need to be able to create and
-drop PostgreSQL schemas and Kafka topics.
+
+## Documentation
+
+Check the [local API docs](http://127.0.0.1:8000/docs).

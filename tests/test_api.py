@@ -1,15 +1,19 @@
 """HTTP behavior when revisions, events, and parse timestamps differ."""
 
-from datetime import datetime, UTC
+from datetime import datetime
+from datetime import UTC
 import json
 
+from conftest import output
+from conftest import rows
+from conftest import source
 from fastapi.testclient import TestClient
 import pytest
 
-from conftest import output, rows, source
 from tgcn_web.api import create_app
 from tgcn_web.backfill import insert
-from tgcn_web.consumer import Record, ingest
+from tgcn_web.consumer import ingest
+from tgcn_web.consumer import Record
 
 
 @pytest.fixture
@@ -46,7 +50,7 @@ def test_latest_parse_and_tie_break(engine, files, client, timestamps_tie):
     response = client.get("/circulars/121")
     assert response.status_code == 200
     assert response.json() == (p1 if timestamps_tie else p2)
-    revision, = rows(engine, "circulars")
+    (revision,) = rows(engine, "circulars")
     assert [row["circular_id"] for row in rows(engine, "parsed")] == [revision["id"]] * 2
 
 
@@ -64,6 +68,14 @@ def test_event_results_in_nasa_id_order(engine, files, client):
     insert(engine, *files([source(n) for n in ids], outputs))
 
     assert client.get("/circulars?eventId=e1").json() == [outputs[1], outputs[2], outputs[0]]
+
+
+def test_event_preserves_imported_json(engine, files, client):
+    parsed = output()
+    del parsed["info"]["circular_version"]
+    insert(engine, *files([source()], [parsed]))
+
+    assert client.get("/circulars?eventId=e1").text == f"[{json.dumps(parsed)}]"
 
 
 def test_available_ranges_exclude_unparsed_latest_revision(engine, files, client):

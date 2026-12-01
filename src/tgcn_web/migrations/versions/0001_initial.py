@@ -1,4 +1,4 @@
-"""Create the circular, parse, job, and rejection tables."""
+"""Create the application tables and the current revisions view."""
 
 from alembic import op
 
@@ -21,6 +21,18 @@ def upgrade() -> None:
         )
     """)
     op.execute("CREATE UNIQUE INDEX circular_revision ON circulars (external_id, version DESC)")
+    op.execute("CREATE INDEX circular_event ON circulars (event_id)")
+    op.execute("""
+        CREATE VIEW current_revisions AS
+        SELECT revision.id, revision.external_id, revision.event_id
+        FROM circulars AS revision
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM circulars AS newer
+            WHERE newer.external_id = revision.external_id
+              AND newer.version > revision.version
+        )
+    """)
     op.execute("""
         CREATE TABLE parsed (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -59,6 +71,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the application tables."""
+    """Drop the application view and tables."""
+    op.execute("DROP VIEW current_revisions")
     for name in ("rejected_records", "jobs", "parsed", "circulars"):
         op.drop_table(name)

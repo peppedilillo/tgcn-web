@@ -6,20 +6,27 @@ import json
 import logging
 import os
 from threading import Event
-from time import monotonic, sleep
+from time import monotonic
+from time import sleep
 from uuid import uuid4
 
-from confluent_kafka import Consumer, Producer, TopicPartition
-from confluent_kafka.admin import AdminClient, NewTopic
+from confluent_kafka import Consumer
+from confluent_kafka import Producer
+from confluent_kafka import TopicPartition
+from confluent_kafka.admin import AdminClient
+from confluent_kafka.admin import NewTopic
+from conftest import output
+from conftest import rows
+from conftest import source
 import pytest
 from sqlalchemy import text
 
-from conftest import output, rows, source
-from tgcn_web import backfill, consumer
+from tgcn_web import backfill
+from tgcn_web import consumer
 
 
 def eventually(check, timeout=15):
-    """Wait for an observable result from the live consumer."""
+    """Wait until the check passes, or fail the test when time runs out."""
     deadline = monotonic() + timeout
     while not check():
         if monotonic() >= deadline:
@@ -192,9 +199,12 @@ def test_malformed_record_is_saved_before_following_record(engine, kafka, caplog
     with listening(engine, kafka, caplog):
         publish(kafka, raw, source())
         eventually(lambda: offsets(kafka) == [2, 0])
-    rejection, = rows(engine, "rejected_records")
+    (rejection,) = rows(engine, "rejected_records")
     assert (rejection["topic"], rejection["partition"], rejection["offset"], rejection["payload"]) == (
-        kafka[1], 0, 0, raw,
+        kafka[1],
+        0,
+        0,
+        raw,
     )
     assert "JSON" in rejection["reason"]
     assert len(rows(engine, "circulars")) == len(rows(engine, "jobs")) == 1
@@ -247,6 +257,185 @@ def test_repeat_delivery_and_backfilled_revision_do_not_enqueue(engine, kafka, c
         publish(kafka, source(), source(), source(122))
         eventually(lambda: offsets(kafka) == [3, 0])
     assert len(rows(engine, "circulars")) == 2
-    job, = rows(engine, "jobs")
+    (job,) = rows(engine, "jobs")
     revision = next(row for row in rows(engine, "circulars") if row["external_id"] == 121)
     assert job["circular_id"] == revision["id"]
+
+
+def test_decoder_depth_error_is_rejected_before_next_record(engine, kafka, caplog, monkeypatch):
+    initialize(kafka)
+    original = json.loads
+
+    def decode(payload, **kwargs):
+        if payload == "depth-limit":
+            raise RecursionError
+        return original(payload, **kwargs)
+
+    monkeypatch.setattr(json, "loads", decode)
+    with listening(engine, kafka, caplog):
+        publish(kafka, b"depth-limit", source())
+        eventually(lambda: offsets(kafka) == [2, 0])
+    (rejection,) = rows(engine, "rejected_records")
+    assert rejection["offset"] == 0 and "nesting" in rejection["reason"]
+    assert len(rows(engine, "jobs")) == 1
+
+
+def test_temporary_metadata_failure_reopens_session():
+    from unittest.mock import Mock
+
+    from confluent_kafka import KafkaError
+    from confluent_kafka import KafkaException
+
+    first, second = Mock(), Mock()
+    first.list_topics.side_effect = KafkaException(KafkaError(KafkaError._TRANSPORT))
+    stop = Event()
+
+    def finish(*args, **kwargs):
+        stop.set()
+        raise consumer.OffsetError("operator recovery required")
+
+    second.list_topics.side_effect = finish
+    with pytest.raises(consumer.OffsetError):
+        consumer.run_consumer(iter([first, second]).__next__, None, stop)
+    first.close.assert_called_once()
+    second.close.assert_called_once()
+
+
+def test_permanent_commit_error_stops_session(monkeypatch):
+    from unittest.mock import Mock
+
+    from confluent_kafka import KafkaError
+    from confluent_kafka import KafkaException
+
+    client = Mock()
+    monkeypatch.setattr(consumer, "_partitions", lambda *args: [])
+    monkeypatch.setattr(consumer, "_validate_offsets", lambda *args: [])
+    monkeypatch.setattr(consumer, "ingest", Mock())
+    client.poll.return_value.error.return_value = None
+    client.poll.return_value.offset.return_value = 0
+    client.poll.return_value.partition.return_value = 0
+    client.poll.return_value.topic.return_value = "circulars"
+    client.commit.side_effect = KafkaException(KafkaError(KafkaError.GROUP_AUTHORIZATION_FAILED))
+    with pytest.raises(KafkaException):
+        consumer.run_consumer(iter([client]).__next__, None, Event())
+    client.commit.assert_called_once()
+
+
+@pytest.mark.parametrize("partition_error", [False, True])
+def test_waiting_coordinator_commit_reopens_session(monkeypatch, partition_error):
+    from unittest.mock import Mock
+
+    from confluent_kafka import KafkaError
+    from confluent_kafka import KafkaException
+
+    first, second = Mock(), Mock()
+    stop = Event()
+    monkeypatch.setattr(stop, "wait", Mock())
+    monkeypatch.setattr(consumer, "_partitions", lambda *args: [])
+    monkeypatch.setattr(consumer, "_validate_offsets", lambda *args: [])
+    ingest = Mock()
+    monkeypatch.setattr(consumer, "ingest", ingest)
+    first.poll.return_value.error.return_value = None
+    first.poll.return_value.offset.return_value = 0
+    first.poll.return_value.partition.return_value = 0
+    first.poll.return_value.topic.return_value = "circulars"
+    error = KafkaError(KafkaError._WAIT_COORD)
+    assert not error.retriable()
+    if partition_error:
+        first.commit.return_value = [Mock(error=error)]
+    else:
+        first.commit.side_effect = KafkaException(error)
+
+    def finish(timeout):
+        stop.set()
+
+    second.poll.side_effect = finish
+    factory = Mock(side_effect=[first, second])
+    consumer.run_consumer(factory, None, stop)
+    assert factory.call_count == 2
+    ingest.assert_called_once()
+    assert first.commit.call_args.kwargs["offsets"][0].offset == 1
+    first.close.assert_called_once()
+    second.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "jitter, expected",
+    [
+        (0, [0.5, 1, 2, 4, 8, 15, 15]),
+        (1, [1, 2, 4, 8, 16, 30, 30]),
+    ],
+)
+def test_repeated_failures_back_off_with_capped_jitter(monkeypatch, jitter, expected):
+    from unittest.mock import Mock
+
+    stop = Mock(spec=Event)
+    stop.is_set.return_value = False
+    delays = []
+
+    def wait(delay):
+        delays.append(delay)
+        if len(delays) == len(expected):
+            stop.is_set.return_value = True
+
+    stop.wait.side_effect = wait
+    monkeypatch.setattr(consumer, "consume", Mock(side_effect=consumer.Reconnect("unavailable")))
+    monkeypatch.setattr(consumer, "monotonic", lambda: 0)
+    monkeypatch.setattr(consumer, "uniform", lambda low, high: low + (high - low) * jitter)
+    client = Mock()
+    consumer.run_consumer(lambda: client, None, stop)
+    assert delays == expected
+    assert client.close.call_count == len(expected)
+
+
+def test_reconnect_delay_resets_after_a_stable_session(monkeypatch):
+    from unittest.mock import Mock
+
+    stop = Mock(spec=Event)
+    stop.is_set.return_value = False
+    delays = []
+
+    def wait(delay):
+        delays.append(delay)
+        if len(delays) == 3:
+            stop.is_set.return_value = True
+
+    stop.wait.side_effect = wait
+    monkeypatch.setattr(consumer, "consume", Mock(side_effect=consumer.Reconnect("unavailable")))
+    monkeypatch.setattr(consumer, "monotonic", Mock(side_effect=[0, 0, 1, 1, 2, 62]))
+    monkeypatch.setattr(consumer, "uniform", lambda low, high: high)
+    consumer.run_consumer(Mock(), None, stop)
+    assert delays == [1, 2, 1]
+
+
+def test_stop_during_reconnect_wait_prevents_another_session(monkeypatch):
+    from unittest.mock import Mock
+
+    stop = Event()
+    monkeypatch.setattr(stop, "wait", Mock(side_effect=lambda timeout: stop.set()))
+    monkeypatch.setattr(consumer, "consume", Mock(side_effect=consumer.Reconnect("unavailable")))
+    client = Mock()
+    factory = Mock(return_value=client)
+    consumer.run_consumer(factory, None, stop)
+    factory.assert_called_once()
+    client.close.assert_called_once()
+    stop.wait.assert_called_once()
+
+
+def test_stop_during_ingestion_commits_before_closing(monkeypatch):
+    from unittest.mock import Mock
+
+    stop = Event()
+    client = Mock()
+    monkeypatch.setattr(consumer, "_partitions", lambda *args: [])
+    monkeypatch.setattr(consumer, "_validate_offsets", lambda *args: [])
+    monkeypatch.setattr(consumer, "ingest", Mock(side_effect=lambda *args: stop.set()))
+    client.poll.return_value.error.return_value = None
+    client.poll.return_value.offset.return_value = 5
+    client.poll.return_value.partition.return_value = 0
+    client.poll.return_value.topic.return_value = "circulars"
+    client.commit.return_value = []
+    consumer.run_consumer(lambda: client, None, stop)
+    client.commit.assert_called_once()
+    assert client.commit.call_args.kwargs["offsets"][0].offset == 6
+    assert [call[0] for call in client.method_calls][-2:] == ["commit", "close"]

@@ -12,6 +12,7 @@ services:
     restart: unless-stopped
   consumer:
     <<: *production
+    restart: no
   worker:
     <<: *production
     restart: unless-stopped

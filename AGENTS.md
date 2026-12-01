@@ -20,3 +20,4 @@ Guidelines:
 * Commit only when asked to, with meaningful subject-body messages.
   Commit messages should stay small (up to one short paragraph).
 * When you commit yourself, commit as codex.
+* Forget about linting tools, i'll run these myself.

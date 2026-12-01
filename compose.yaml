@@ -3,16 +3,19 @@ x-app: &app
   depends_on:
     db:
       condition: service_healthy
-  environment: &database
+  environment: &writer
     POSTGRES_HOST: db
     POSTGRES_DB: ${POSTGRES_DB:-tgcn}
-    POSTGRES_USER: ${POSTGRES_USER:-tgcn}
-    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    POSTGRES_USER: tgcn_writer
+    POSTGRES_PASSWORD: ${WRITER_DB_PASSWORD:-}
 
 services:
   db:
     image: postgres:17-bookworm
-    environment: *database
+    environment: &admin
+      POSTGRES_DB: ${POSTGRES_DB:-tgcn}
+      POSTGRES_USER: ${POSTGRES_USER:-tgcn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -24,6 +27,10 @@ services:
   api:
     <<: *app
     command: ["tgcn-web", "api"]
+    environment:
+      <<: *writer
+      POSTGRES_USER: tgcn_reader
+      POSTGRES_PASSWORD: ${API_DB_PASSWORD:-}
     ports:
       - "${API_ADDR:-127.0.0.1}:${API_PORT:-8000}:8000"
 
@@ -31,7 +38,7 @@ services:
     <<: *app
     command: ["tgcn-web", "consumer"]
     environment:
-      <<: *database
+      <<: *writer
       KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-}
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka.gcn.nasa.gov:9092}
       KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-SASL_SSL}
@@ -42,7 +49,7 @@ services:
     <<: *app
     command: ["tgcn-web", "worker"]
     environment:
-      <<: *database
+      <<: *writer
       TGCN_CONFIG: /config/tgcn-config.json
       LLM_API_KEY: ${LLM_API_KEY:-}
     volumes:
@@ -55,7 +62,11 @@ services:
 
   migrate:
     <<: *app
-    command: ["tgcn-web", "migrate"]
+    command: ["tgcn-web", "migrate", "--configure-roles"]
+    environment:
+      <<: *admin
+      API_DB_PASSWORD: ${API_DB_PASSWORD:-}
+      WRITER_DB_PASSWORD: ${WRITER_DB_PASSWORD:-}
     profiles: [tools]
 
   insert:

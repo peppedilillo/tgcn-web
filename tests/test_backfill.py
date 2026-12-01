@@ -4,13 +4,19 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from threading import Event
 
+from conftest import model
+from conftest import output
+from conftest import rows
+from conftest import source
 import pytest
 from sqlalchemy import text
 from tgcn import Output
 
-from conftest import model, output, rows, source
-from tgcn_web import backfill, consumer
-from tgcn_web.worker import QueueSettings, claim, complete
+from tgcn_web import backfill
+from tgcn_web import consumer
+from tgcn_web.worker import claim
+from tgcn_web.worker import complete
+from tgcn_web.worker import QueueSettings
 
 
 @pytest.mark.parametrize("mismatch", ["circularId", "circular_version", "short sources", "short outputs"])
@@ -39,7 +45,7 @@ def test_missing_source_version_reuses_explicit_version_one(engine, files):
     for _ in range(2):
         backfill.insert(engine, *files([without_version], [p1]))
         backfill.insert(engine, *files([source()], [p2]))
-    revision, = rows(engine, "circulars")
+    (revision,) = rows(engine, "circulars")
     assert [row["circular_id"] for row in rows(engine, "parsed")] == [revision["id"]] * 2
 
 
@@ -89,8 +95,9 @@ def test_parse_id_collision_preserves_original(engine, files, change):
     if change == "revision":
         revision["version"] = parsed["info"]["circular_version"] = 2
     else:
-        parsed["claims"] = [{"subject": {"id": "source", "aliases": [], "citations": []},
-                             "propositions": [], "quantities": []}]
+        parsed["claims"] = [
+            {"subject": {"id": "source", "aliases": [], "citations": []}, "propositions": [], "quantities": []}
+        ]
         Output.model_validate(parsed)
     with pytest.raises(backfill.ImportFailure, match="line 1:.*parse_id"):
         backfill.insert(engine, *files([revision], [parsed]))
@@ -149,7 +156,7 @@ def test_concurrent_matching_insertions(engine, files, monkeypatch, consumer_fir
         future1.result(5)
         future2.result(5)
 
-    revision, = rows(engine, "circulars")
+    (revision,) = rows(engine, "circulars")
     assert rows(engine, "parsed")[0]["circular_id"] == revision["id"]
     assert [job["status"] for job in rows(engine, "jobs")] == (["pending"] if consumer_first else [])
 
