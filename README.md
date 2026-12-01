@@ -11,7 +11,7 @@ Read NASA GCN Circulars from Kafka, parse them, and serve them over HTTP.
 | `tgcn-web consumer [--initialize-offsets]` | Read NASA’s `gcn.circulars` topic and queue new revisions. The flag sets a new group’s starting offsets and exits. |
 | `tgcn-web worker` | Parse queued revisions using `tgcn-config.json` and save the results. |
 | `tgcn-web migrate [--configure-roles]` | Upgrade the schema. The Compose migration also sets up the reader and writer logins. |
-| `insert CIRCULARS_JSONL PARSED_JSONL` | Import matching lines from two files in one transaction. |
+| `backfill CIRCULARS_JSONL PARSED_JSONL` | Import matching lines from two files in one transaction. |
 
 
 ## Development setup
@@ -80,7 +80,7 @@ Initialization skips existing Kafka records.
 
 ```sh
 dc() { docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
-dc pull api consumer worker migrate insert
+dc pull api consumer worker migrate backfill
 dc up -d --wait db
 dc run --rm migrate
 # you should run with --initiallize-offsets every time you start a new group 

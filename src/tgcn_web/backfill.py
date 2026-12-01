@@ -56,7 +56,7 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
     return line
 
 
-@click.command(name="insert", context_settings={"help_option_names": ["-h", "--help"]})
+@click.command(name="backfill", context_settings={"help_option_names": ["-h", "--help"]})
 @click.argument("circulars", type=click.Path(path_type=Path))
 @click.argument("parsed", type=click.Path(path_type=Path))
 def main(circulars: Path, parsed: Path) -> None:

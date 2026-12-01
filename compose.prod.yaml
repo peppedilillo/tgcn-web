@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
   migrate:
     <<: *production
-  insert:
+  backfill:
     <<: *production
 
 volumes:
