@@ -6,15 +6,20 @@ x-development: &development
     target: development
 
 services:
+  db:
+    restart: unless-stopped
   api:
+    restart: unless-stopped
     <<: *development
     command: ["tgcn-web", "api", "--reload"]
     volumes: &source
       - ./src:/app/src:ro
   consumer:
+    restart: unless-stopped
     <<: *development
     volumes: *source
   worker:
+    restart: unless-stopped
     <<: *development
     volumes: *source
   migrate:

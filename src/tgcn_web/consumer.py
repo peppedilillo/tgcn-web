@@ -167,16 +167,24 @@ def initialize_offsets(client: Consumer, topic: str = TOPIC) -> None:
     logger.info("initialized topic=%s offsets=%s", topic, expected)
 
 
-def _validate_offsets(client: Consumer, partitions: list[TopicPartition]) -> list[TopicPartition]:
-    """Require every committed position to be in its partition's available range."""
+def _resume_offsets(client: Consumer, partitions: list[TopicPartition]) -> list[TopicPartition]:
+    """Resume each partition at its saved or earliest available offset."""
     offsets = _committed(client, partitions)
     for position in offsets:
         low, high = client.get_watermark_offsets(position, timeout=10)
         if not low <= position.offset <= high:
-            raise OffsetError(
-                f"topic={position.topic} partition={position.partition} committed_offset={position.offset} "
-                f"available_offsets=[{low}, {high}]: missing or invalid offset; recover the gap before resuming"
+            gap = f"[{position.offset}, {low})" if 0 <= position.offset < low else "unknown"
+            logger.warning(
+                "topic=%s partition=%s committed_offset=%s missing_offsets=%s "
+                "resuming_at=%s log_end=%s; check the archive for backfill",
+                position.topic,
+                position.partition,
+                "missing" if position.offset == OFFSET_INVALID else position.offset,
+                gap,
+                low,
+                high,
             )
+            position.offset = low
     return offsets
 
 
@@ -240,10 +248,9 @@ def ingest(engine: Engine, record: Record) -> None:
 
 def consume(client: Consumer, engine: Engine, stop: Event, topic: str = TOPIC) -> None:
     """Check the saved offsets, then process records until asked to stop."""
-    _validate_offsets(client, _partitions(client, topic))
 
     def assign(consumer: Consumer, partitions: list[TopicPartition]) -> None:
-        offsets = _validate_offsets(consumer, partitions)
+        offsets = _resume_offsets(consumer, partitions)
         consumer.assign(offsets)
         logger.info("listening topic=%s partitions=%s", topic, [offset.partition for offset in offsets])
 
@@ -254,9 +261,8 @@ def consume(client: Consumer, engine: Engine, stop: Event, topic: str = TOPIC) -
             continue
         if error := message.error():
             if error.code() in {KafkaError._AUTO_OFFSET_RESET, KafkaError.OFFSET_OUT_OF_RANGE}:
-                raise OffsetError(
-                    f"topic={topic} partition={message.partition()} offset={message.offset()}: "
-                    f"{error}; recover the gap before resuming"
+                raise Reconnect(
+                    f"topic={topic} partition={message.partition()} offset={message.offset()}: {error}"
                 )
             if error.code() == KafkaError._PARTITION_EOF:
                 continue

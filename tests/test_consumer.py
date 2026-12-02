@@ -164,19 +164,21 @@ def test_fresh_group_starts_at_end_and_restart_resumes(engine, kafka, caplog):
     assert [row["external_id"] for row in rows(engine, "circulars")] == [2, 3]
 
 
-@pytest.mark.parametrize("invalid", [False, True])
-def test_normal_start_refuses_missing_or_invalid_offsets(engine, kafka, invalid):
-    config, topic = kafka
-    client = Consumer(config)
-    try:
-        if invalid:
-            parts = [TopicPartition(topic, 0, 100), TopicPartition(topic, 1, 0)]
-            client.assign(parts)
-            client.commit(offsets=parts, asynchronous=False)
-        with pytest.raises(consumer.OffsetError, match="missing or invalid offset"):
-            consumer.consume(client, engine, Event(), topic)
-    finally:
-        client.close()
+@pytest.mark.parametrize(
+    ("saved", "gap"), [(2, "[2, 5)"), (consumer.OFFSET_INVALID, "unknown"), (20, "unknown")]
+)
+def test_unavailable_checkpoint_replays_retained_records(saved, gap, caplog):
+    from unittest.mock import Mock
+
+    client = Mock()
+    parts = [TopicPartition("circulars", 0), TopicPartition("circulars", 1)]
+    client.committed.return_value = [TopicPartition("circulars", 0, saved), TopicPartition("circulars", 1, 8)]
+    client.get_watermark_offsets.return_value = (5, 10)
+
+    positions = consumer._resume_offsets(client, parts)
+
+    assert [part.offset for part in positions] == [5, 8]
+    assert f"missing_offsets={gap} resuming_at=5" in caplog.text
 
 
 def test_database_failure_holds_offset_and_retries_valid_record(engine, kafka, caplog):
@@ -280,21 +282,21 @@ def test_decoder_depth_error_is_rejected_before_next_record(engine, kafka, caplo
     assert len(rows(engine, "jobs")) == 1
 
 
-def test_temporary_metadata_failure_reopens_session():
+def test_temporary_subscription_failure_reopens_session():
     from unittest.mock import Mock
 
     from confluent_kafka import KafkaError
     from confluent_kafka import KafkaException
 
     first, second = Mock(), Mock()
-    first.list_topics.side_effect = KafkaException(KafkaError(KafkaError._TRANSPORT))
+    first.subscribe.side_effect = KafkaException(KafkaError(KafkaError._TRANSPORT))
     stop = Event()
 
     def finish(*args, **kwargs):
         stop.set()
         raise consumer.OffsetError("operator recovery required")
 
-    second.list_topics.side_effect = finish
+    second.subscribe.side_effect = finish
     with pytest.raises(consumer.OffsetError):
         consumer.run_consumer(iter([first, second]).__next__, None, stop)
     first.close.assert_called_once()
@@ -309,7 +311,7 @@ def test_permanent_commit_error_stops_session(monkeypatch):
 
     client = Mock()
     monkeypatch.setattr(consumer, "_partitions", lambda *args: [])
-    monkeypatch.setattr(consumer, "_validate_offsets", lambda *args: [])
+    monkeypatch.setattr(consumer, "_resume_offsets", lambda *args: [])
     monkeypatch.setattr(consumer, "ingest", Mock())
     client.poll.return_value.error.return_value = None
     client.poll.return_value.offset.return_value = 0
@@ -332,7 +334,7 @@ def test_waiting_coordinator_commit_reopens_session(monkeypatch, partition_error
     stop = Event()
     monkeypatch.setattr(stop, "wait", Mock())
     monkeypatch.setattr(consumer, "_partitions", lambda *args: [])
-    monkeypatch.setattr(consumer, "_validate_offsets", lambda *args: [])
+    monkeypatch.setattr(consumer, "_resume_offsets", lambda *args: [])
     ingest = Mock()
     monkeypatch.setattr(consumer, "ingest", ingest)
     first.poll.return_value.error.return_value = None
@@ -428,7 +430,7 @@ def test_stop_during_ingestion_commits_before_closing(monkeypatch):
     stop = Event()
     client = Mock()
     monkeypatch.setattr(consumer, "_partitions", lambda *args: [])
-    monkeypatch.setattr(consumer, "_validate_offsets", lambda *args: [])
+    monkeypatch.setattr(consumer, "_resume_offsets", lambda *args: [])
     monkeypatch.setattr(consumer, "ingest", Mock(side_effect=lambda *args: stop.set()))
     client.poll.return_value.error.return_value = None
     client.poll.return_value.offset.return_value = 5
