@@ -19,5 +19,5 @@ Guidelines:
 * Ask before writing any prose in README or other docs files.
 * Commit only when asked to, with meaningful subject-body messages.
   Commit messages should stay small (up to one short paragraph).
-* When you commit yourself, commit as codex.
+* When you commit yourself, commit with your agent identity.
 * Forget about linting tools, i'll run these myself.
