@@ -59,33 +59,50 @@ docker build --target runtime -t REGISTRY/tgcn-web:VERSION .
 docker push REGISTRY/tgcn-web:VERSION
 ```
 
-Copy `compose.yaml`, `compose.prod.yaml`, `tgcn-config.json`, and
-`.env.production.example` to the VM. Copy the template to `.env.production`
-and fill in the production credentials. Set `APP_IMAGE` to the repository
-without a tag and `APP_IMAGE_DIGEST` to the published `sha256:…` digest.
-Set `GCN_CLIENT_ID` and `GCN_CLIENT_SECRET` for Kafka, and `LLM_API_KEY` for
-the parser.
+Copy `compose.yaml`, `compose.prod.yaml`, `tgcn-config.json`, `nginx.conf`,
+`website/`, and `.env.production.example` to the VM. Copy the template to
+`.env.production` and fill in the production credentials. Set `APP_IMAGE` to
+the repository without a tag and `APP_IMAGE_DIGEST` to the published
+`sha256:…` digest. Set `GCN_CLIENT_ID` and `GCN_CLIENT_SECRET` for Kafka,
+`LLM_API_KEY` for the parser, and `DOMAIN` and `LETSENCRYPT_EMAIL` for the
+HTTPS certificate.
 The worker configuration and import files must be readable by UID 10001.
 
-For the first launch, initialize the Kafka position and start all services.
+Point `DOMAIN` at the VM and open ports 80 and 443. For the first launch, get
+a certificate, initialize the Kafka position, and start all services.
 Initialization skips existing Kafka records.
 
 ```sh
 dc() { docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
 dc pull api consumer worker migrate backfill
+# Run once, while port 80 is still free.
+dc run --rm --service-ports certificate
 dc up -d --wait db
 dc run --rm migrate
 # Run once for a new group to skip existing records.
 dc run --rm consumer tgcn-web consumer --initialize-offsets
-dc up -d --wait api consumer worker
+dc up -d --wait
 ```
 
-Data persists in `tgcn-production-db`.
+nginx serves the website and the API over HTTPS at `DOMAIN`. Certificates
+renew automatically. Data persists in `tgcn-production-db`.
 
 On later starts, resume from the saved Kafka position without initializing:
 
 ```sh
-dc up -d --wait api consumer worker
+dc up -d --wait
+```
+
+### Backups
+
+In production, the database is saved once a day to `backups/` on the VM.
+Dumps older than `BACKUP_KEEP_DAYS` (default 14) are deleted. Copy them off
+the VM regularly. To restore a dump:
+
+```sh
+dc stop api consumer worker
+dc exec -T db sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backups/FILE.dump
+dc up -d --wait
 ```
 
 

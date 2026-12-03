@@ -95,6 +95,13 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     app = FastAPI(title="tgcn-web REST/SSE API", lifespan=lifespan)
 
+    @app.get("/health", include_in_schema=False)
+    def health() -> dict[str, str]:
+        """Report that the API is up and can reach the database."""
+        with app.state.engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return {"status": "ok"}
+
     @app.get("/stream", response_class=StreamingResponse)
     def stream(request: Request) -> StreamingResponse:
         """Receive new parsed circulars as they become available.

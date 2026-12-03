@@ -1,11 +1,11 @@
+
 body {
     position: absolute;
     top: 30pt;
     left: 50.25pt;
     width: 480pt;
     border: 0px;
-    font-family: 'Roboto Condensed';
-    font-size: 12pt;
+    font-size: 10pt;
     font-weight: 400;
     background-color: #FCFCFB;
 }

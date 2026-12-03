@@ -23,6 +23,12 @@ def client(engine):
         yield client
 
 
+def test_health(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_empty_lookups(client):
     assert client.get("/circulars/121").status_code == 404
     for route in ("/circulars?eventId=e1", "/circulars/available"):
