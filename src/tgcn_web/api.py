@@ -93,7 +93,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             if engine is None:
                 app.state.engine.dispose()
 
-    app = FastAPI(title="tgcn circulars API", lifespan=lifespan)
+    app = FastAPI(title="tgcn-web REST/SSE API", lifespan=lifespan)
 
     @app.get("/stream", response_class=StreamingResponse)
     def stream(request: Request) -> StreamingResponse:
