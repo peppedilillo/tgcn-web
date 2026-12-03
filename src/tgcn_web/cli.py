@@ -1,4 +1,9 @@
-"""Command-line entry point for the tgcn web services."""
+"""Connect command-line options, service settings, and service lifetimes.
+
+``tgcn-web`` selects one long-running service or runs database migration.
+The separate ``backfill`` command lives in the backfill module. Imports
+inside commands load each service's dependencies only when it is selected.
+"""
 
 from contextlib import closing
 from contextlib import contextmanager
@@ -31,10 +36,11 @@ def _database():
 
 
 def _stop_event() -> Event:
-    """Let the service finish its work when it gets a stop signal."""
+    """Ask service loops to stop on SIGTERM or Ctrl-C."""
     stop = Event()
 
     def request_stop(signum, frame):
+        """Leave shutdown timing to the service loop."""
         stop.set()
 
     signal.signal(signal.SIGTERM, request_stop)
@@ -49,7 +55,11 @@ def _stop_event() -> Event:
     help="Reload when the source changes.",
 )
 def api(reload: bool) -> None:
-    """Serve the HTTP API."""
+    """Serve the HTTP API.
+
+    Args:
+        reload: Restart the development server when source files change.
+    """
     import uvicorn
 
     uvicorn.run("tgcn_web.api:create_app", factory=True, host="0.0.0.0", port=8000, reload=reload)
@@ -62,7 +72,12 @@ def api(reload: bool) -> None:
     help="Start a fresh group at the end of each partition and exit.",
 )
 def consumer(initialize_offsets: bool) -> None:
-    """Ingest NASA circulars from Kafka."""
+    """Ingest NASA circulars from Kafka.
+
+    Args:
+        initialize_offsets: Save a fresh group's position after existing
+            records and exit, instead of starting normal consumption.
+    """
     from confluent_kafka import Consumer
 
     from .consumer import initialize_offsets as set_offsets
@@ -81,7 +96,10 @@ def consumer(initialize_offsets: bool) -> None:
 
 @cli.command()
 def worker() -> None:
-    """Parse queued circulars."""
+    """Parse queued circulars using TGCN_CONFIG or tgcn-config.json.
+
+    The tgcn library loads the parser settings and handles model calls.
+    """
     from tgcn import Configuration
     from tgcn import Parser
 
@@ -102,7 +120,12 @@ def worker() -> None:
     help="Set up the application logins and grants.",
 )
 def migrate(configure_roles: bool) -> None:
-    """Upgrade the PostgreSQL schema."""
+    """Upgrade the PostgreSQL schema.
+
+    Args:
+        configure_roles: Also create or update the application's database
+            logins and their table permissions.
+    """
     from .db import migrate as upgrade
 
     with _database() as engine:

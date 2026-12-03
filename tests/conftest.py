@@ -1,4 +1,10 @@
-"""Isolated PostgreSQL schemas and test data for the web services."""
+"""Shared database isolation and small, valid examples for service tests.
+
+Tests use real PostgreSQL through TEST_DATABASE_URL. Each test gets a fresh
+schema with the actual migrations applied; cleanup drops only that schema.
+The source/output helpers describe the two sides of an imported pair.
+Worker tests use model() to return valid results without calling an LLM.
+"""
 
 from datetime import datetime
 from datetime import UTC
@@ -16,6 +22,7 @@ from tgcn_web.db import migrate
 
 @pytest.fixture
 def engine():
+    """Yield a connection pool whose tables belong only to this test."""
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.fail("Set TEST_DATABASE_URL or run pytest with compose.test.yaml")
@@ -23,6 +30,7 @@ def engine():
     admin = create_engine(url)
     with admin.begin() as connection:
         connection.execute(text(f"CREATE SCHEMA {schema}"))
+    # Unqualified table names resolve to this test's schema on every connection.
     engine = create_engine(url, connect_args={"options": f"-c search_path={schema}"})
     try:
         migrate(engine)
@@ -36,7 +44,9 @@ def engine():
 
 @pytest.fixture
 def files(tmp_path):
+    """Provide a writer for paired source and result JSONL files."""
     def write(sources, outputs):
+        """Write supplied objects in order, preserving mismatched pair counts."""
         circulars, parsed = tmp_path / "circulars.jsonl", tmp_path / "parsed.jsonl"
         circulars.write_text("".join(json.dumps(source) + "\n" for source in sources))
         parsed.write_text("".join(json.dumps(output) + "\n" for output in outputs))

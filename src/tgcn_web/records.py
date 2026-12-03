@@ -1,4 +1,13 @@
-"""Validate and store circular revisions and parse outputs."""
+"""Shared validation and storage rules for live ingestion and file imports.
+
+A NASA ID plus revision number identifies source data that must not change.
+A parser UUID identifies one result. Reusing either identifier is allowed
+only when the stored values match; conflicts never overwrite earlier data.
+
+Storage functions use the caller's transaction and do not commit it. This
+lets the consumer save a revision with its job, and the worker save a result
+with its stream event. Backfill uses the same rules for its whole import.
+"""
 
 from dataclasses import dataclass
 from decimal import Decimal
@@ -37,16 +46,20 @@ def _reject_json_constant(value: str) -> None:
 
 
 class Revision(BaseModel):
-    """The fields we keep from one NASA circular revision."""
+    """The fields we keep from one NASA circular revision.
+
+    Other source fields are ignored. Aliases accept NASA's JSON names while
+    Python field names match the database columns.
+    """
 
     external_id: Natural = Field(alias="circularId")
-    """NASA circular ID."""
+    """NASA circular ID, shared by all revisions of the same circular."""
 
     version: Natural = 1
-    """NASA revision number."""
+    """NASA revision number; omitted source versions are treated as version 1."""
 
     event_id: SourceText | None = Field(default=None, alias="eventId")
-    """NASA event ID."""
+    """NASA event ID used to group related circulars; may be absent."""
 
     subject: SourceText
     """Circular subject."""
@@ -69,6 +82,9 @@ class Revision(BaseModel):
 
         Returns:
             The fields to store for the revision.
+
+        Raises:
+            ValueError: The bytes, JSON, or stored fields are invalid.
         """
         try:
             value = json.loads(payload.decode("utf-8"), parse_constant=_reject_json_constant)
@@ -79,7 +95,11 @@ class Revision(BaseModel):
         return cls.model_validate(value)
 
     def to_circular(self) -> Circular:
-        """Create the parser input with the stored NASA fields."""
+        """Create parser input using NASA's original field names.
+
+        Returns:
+            A tgcn Circular, including the saved revision number.
+        """
         return Circular.model_validate(self.model_dump(by_alias=True))
 
 
@@ -151,14 +171,17 @@ def store_revision(connection: Connection, revision: Revision) -> tuple[int, boo
     return stored["id"], False
 
 
-def store_parse(connection: Connection, revision_id: int, output: Output, raw: str) -> None:
+def store_parse(connection: Connection, revision_id: int, output: Output, raw: str) -> int:
     """Store the original JSON or verify that an existing parse matches.
 
     Args:
         connection: Active transaction using read committed isolation.
         revision_id: Database ID of the corresponding circular revision.
-        output: Validated output with parser provenance.
+        output: Validated result containing its UUID and completion time.
         raw: Original JSON text to save.
+
+    Returns:
+        The database ID of the inserted or matching existing parse.
 
     Raises:
         ParseConflict: This parse ID has a different revision or JSON value.
@@ -178,25 +201,39 @@ def store_parse(connection: Connection, revision_id: int, output: Output, raw: s
     """),
         values,
     ).scalar_one_or_none()
-    if inserted is None:
-        stored = (
-            connection.execute(
-                text("""
-            SELECT circular_id, CAST(output AS text) AS output FROM parsed WHERE parse_id = :parse_id
-        """),
-                values,
-            )
-            .mappings()
-            .one()
+    if inserted is not None:
+        return inserted
+    stored = (
+        connection.execute(
+            text("""
+        SELECT id, circular_id, CAST(output AS text) AS output FROM parsed WHERE parse_id = :parse_id
+    """),
+            values,
         )
-        if stored["circular_id"] != revision_id or _json_value(stored["output"]) != _json_value(raw):
-            raise ParseConflict(f"parse_id {output.info.id} already exists with a different revision or output")
+        .mappings()
+        .one()
+    )
+    # Formatting can differ, but JSON values must match. Decimal comparison
+    # avoids rounding; wrapped numbers keep true distinct from the number 1.
+    if stored["circular_id"] != revision_id or _json_value(stored["output"]) != _json_value(raw):
+        raise ParseConflict(f"parse_id {output.info.id} already exists with a different revision or output")
+    return stored["id"]
 
 
 def log_transition(
     job_id: int, external_id: int, version: int, attempt: int, status: str, *, error=None, retry_at=None
 ) -> None:
-    """Log the new job status after the database commit."""
+    """Report a saved job status; callers must commit before calling this.
+
+    Args:
+        job_id: Database job ID.
+        external_id: NASA circular ID, shown as circular_id in the log.
+        version: NASA revision number.
+        attempt: Attempt count; zero when first queued.
+        status: Saved job status.
+        error: Failure description, if any.
+        retry_at: Scheduled retry time, if any.
+    """
     logger.log(
         logging.WARNING if error else logging.INFO,
         "job_id=%s circular_id=%s version=%s attempt=%s status=%s error=%s retry_at=%s",

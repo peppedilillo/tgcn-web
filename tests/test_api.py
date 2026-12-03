@@ -18,6 +18,7 @@ from tgcn_web.consumer import Record
 
 @pytest.fixture
 def client(engine):
+    """Run the API against this test's isolated database schema."""
     with TestClient(create_app(engine)) as client:
         yield client
 

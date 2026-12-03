@@ -1,4 +1,9 @@
-"""Queue leases, retries, and parser input through the worker loop."""
+"""Exercise claims, retries, and shutdown through the real worker loop.
+
+Parser functions are test doubles; queue operations use real PostgreSQL.
+Threading events hold parsing at a known point while a test checks renewals,
+changes a claim, or requests shutdown. Always release them during cleanup.
+"""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -93,6 +98,7 @@ def test_retry_success_or_exhaustion(engine, exhausted):
     assert job["attempts"] == 2
     assert "invalid parser response" in job["last_error"]
     assert len(rows(engine, "parsed")) == int(not exhausted)
+    assert len(rows(engine, "stream_events")) == int(not exhausted)
 
 
 def test_late_worker_cannot_renew_or_record_outcome(engine):
@@ -110,6 +116,7 @@ def test_late_worker_cannot_renew_or_record_outcome(engine):
     assert not complete(engine, first, model(124))
     assert not fail(engine, first, ValueError("late"), settings)
     assert not rows(engine, "parsed")
+    assert not rows(engine, "stream_events")
     assert complete(engine, second, model(124))
     assert "claim expired" in rows(engine, "jobs")[0]["last_error"]
 
@@ -145,6 +152,8 @@ def test_worker_handles_save_interruption(engine, monkeypatch, after_failure):
     parse = Mock(return_value=model(124))
     attempts = []
 
+    # Interrupt only the first save. The parser result must be reused if
+    # saving retries, or discarded if shutdown or a lost claim prevents it.
     def save(engine, job, output):
         attempts.append(job.attempts)
         if len(attempts) == 1:
@@ -172,3 +181,62 @@ def test_worker_handles_save_interruption(engine, monkeypatch, after_failure):
     assert len(rows(engine, "parsed")) == int(after_failure == "retry")
     expected = {"retry": "done", "stop": "running", "claim lost": "pending"}
     assert rows(engine, "jobs")[0]["status"] == expected[after_failure]
+
+
+def test_stop_does_not_wait_for_parser(engine):
+    deliver(engine)
+    entered, finish, stop = Event(), Event(), Event()
+
+    def parse(circular):
+        entered.set()
+        finish.wait()
+        return model(circular.circularId)
+
+    with ThreadPoolExecutor(1) as executor:
+        future = executor.submit(run_worker, engine, parse, stop, QueueSettings(poll_seconds=0.01))
+        try:
+            assert entered.wait(5)
+            stop.set()
+            future.result(2)
+            assert rows(engine, "jobs")[0]["status"] == "running"
+            assert not rows(engine, "parsed")
+        finally:
+            finish.set()
+
+
+def test_blocked_completion_times_out_without_publishing(engine):
+    from sqlalchemy.exc import DBAPIError
+
+    deliver(engine)
+    job = claim(engine, QueueSettings())
+    with engine.begin() as blocker:
+        blocker.execute(text("LOCK TABLE stream_events IN SHARE ROW EXCLUSIVE MODE"))
+        with pytest.raises(DBAPIError) as caught:
+            complete(engine, job, model(124))
+        assert caught.value.orig.sqlstate == "55P03"
+    assert renew(engine, job, QueueSettings())
+    assert complete(engine, job, model(124))
+    assert len(rows(engine, "stream_events")) == 1
+
+
+def test_lost_claim_stops_worker_without_waiting_for_parser(engine):
+    deliver(engine)
+    entered, finish, stop = Event(), Event(), Event()
+
+    def parse(circular):
+        entered.set()
+        finish.wait()
+        return model(circular.circularId)
+
+    settings = QueueSettings(heartbeat_seconds=0.05, poll_seconds=0.01)
+    with ThreadPoolExecutor(1) as executor:
+        future = executor.submit(run_worker, engine, parse, stop, settings)
+        try:
+            assert entered.wait(5)
+            with engine.begin() as connection:
+                connection.execute(text("UPDATE jobs SET claim_expires_at = clock_timestamp()"))
+            future.result(2)
+            assert not rows(engine, "parsed")
+        finally:
+            stop.set()
+            finish.set()

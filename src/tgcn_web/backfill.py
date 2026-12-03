@@ -1,4 +1,13 @@
-"""Import paired NASA circulars and tgcn outputs."""
+"""Import already parsed circulars from two files, paired by line number.
+
+Each JSONL file contains one JSON object per line: source revisions in one,
+parser results in the other. The entire import succeeds or rolls back.
+Matching stored data is reused; conflicting data is never overwritten.
+
+Imports create no jobs or stream events and leave existing jobs alone.
+Results are immediately available to HTTP lookups after commit, subject to
+the API's newest-revision rule. An existing job can still complete later.
+"""
 
 from itertools import zip_longest
 from pathlib import Path
@@ -18,8 +27,10 @@ class ImportFailure(ValueError):
 
 
 def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
-    """Import circulars and their parses together. One bad pair rolls back
-    the whole import.
+    """Import circulars and their parses in a single transaction.
+
+    One bad pair rolls back the whole import. Files must have the same number
+    of lines, with matching circular IDs and versions on each paired line.
 
     Args:
         engine: Connection pool for the application database.
@@ -60,7 +71,12 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
 @click.argument("circulars", type=click.Path(path_type=Path))
 @click.argument("parsed", type=click.Path(path_type=Path))
 def main(circulars: Path, parsed: Path) -> None:
-    """Import paired circular and output files in JSONL format."""
+    """Import paired circular and output files in JSONL format.
+
+    Args:
+        circulars: File containing one source revision per line.
+        parsed: File containing the corresponding result on each line.
+    """
     engine = database()
     try:
         count = insert(engine, circulars, parsed)

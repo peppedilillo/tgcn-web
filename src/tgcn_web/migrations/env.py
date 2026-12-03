@@ -1,4 +1,8 @@
-"""Run Alembic using the application's PostgreSQL connection."""
+"""Run schema migrations inside the transaction opened by db.migrate.
+
+The caller supplies the connection through Alembic's configuration, so this
+module does not read credentials or open a separate connection.
+"""
 
 from alembic import context
 

@@ -36,6 +36,7 @@ def eventually(check, timeout=15):
 
 @pytest.fixture
 def kafka():
+    """Create a private topic and consumer group on the test Kafka server."""
     broker = os.environ.get("TEST_KAFKA_BOOTSTRAP")
     if not broker:
         pytest.fail("Set TEST_KAFKA_BOOTSTRAP or run pytest with compose.test.yaml")
@@ -101,7 +102,11 @@ def initialize(kafka):
 
 @contextmanager
 def listening(engine, kafka, caplog):
-    """Run the consumer on another thread and wait for assignment."""
+    """Yield a running consumer after Kafka assigns it partitions.
+
+    Waiting for the assignment log makes subsequent publishes predictable.
+    Joining the thread on exit also surfaces errors raised by the consumer.
+    """
     config, topic = kafka
     stop = Event()
     caplog.set_level(logging.INFO, logger="tgcn_web.consumer")

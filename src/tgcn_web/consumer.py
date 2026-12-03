@@ -1,4 +1,15 @@
-"""Consume NASA GCN Circulars and queue newly seen revisions."""
+"""Read NASA's Kafka feed and queue newly seen circular revisions.
+
+Kafka stores a topic as separate ordered lists called partitions. An offset
+is a record's position within one partition. A consumer group saves the next
+offset to read, allowing the service to resume after a restart.
+
+Save each revision and its job before saving that next offset in Kafka.
+If the process stops between those writes, Kafka may deliver the record
+again; ``records.store_revision`` safely reuses the saved revision. Invalid
+records are saved with a reason before advancing, so they do not block later
+records. Parsing belongs to ``worker`` and never delays this consumer.
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,7 +41,8 @@ TOPIC = "gcn.circulars"
 POLL_RETRY_WINDOW = 60
 RECONNECT_MAX_DELAY = 30
 RECONNECT_RESET_AFTER = 60
-# Retry committed-offset lookup on the same client while the coordinator settles.
+# The coordinator is the Kafka server managing this consumer group.
+# Retry saved-position lookups while that server is becoming available.
 OFFSET_LOOKUP_RETRY_ERRORS = frozenset(
     {
         KafkaError._WAIT_COORD,
@@ -69,7 +81,14 @@ class Reconnect(RuntimeError):
 
 @dataclass(frozen=True)
 class Record:
-    """One Kafka record and its original payload."""
+    """One Kafka record and its original payload.
+
+    Attributes:
+        topic: Name of the Kafka feed.
+        partition: Which ordered part of the feed contains this record.
+        offset: Record position within that partition.
+        payload: Original bytes, or None for a record with no body.
+    """
 
     topic: str
     partition: int
@@ -78,7 +97,19 @@ class Record:
 
 
 def kafka_config() -> dict:
-    """Build the Kafka client configuration from the consumer environment."""
+    """Build Kafka settings from environment variables.
+
+    KAFKA_GROUP_ID identifies the group's saved reading position. By default,
+    connect securely to NASA with GCN_CLIENT_ID and GCN_CLIENT_SECRET.
+    KAFKA_BOOTSTRAP_SERVERS and KAFKA_SECURITY_PROTOCOL can override this,
+    for example when running tests against a local Kafka server.
+
+    Returns:
+        Client settings with automatic offset saving disabled.
+
+    Raises:
+        ValueError: A required environment value is missing or empty.
+    """
     protocol = os.getenv("KAFKA_SECURITY_PROTOCOL", "SASL_SSL")
     config = {
         "bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka.gcn.nasa.gov:9092"),
@@ -151,7 +182,19 @@ def _commit(client: Consumer, offsets: list[TopicPartition]) -> None:
 
 
 def initialize_offsets(client: Consumer, topic: str = TOPIC) -> None:
-    """Commit a fresh group's starting offsets at the end of each partition."""
+    """Start a fresh group after all records currently in the topic.
+
+    Existing records are deliberately skipped. Normal startup resumes saved
+    positions instead; this operation refuses to replace an existing one.
+
+    Args:
+        client: Kafka client owned and closed by the caller.
+        topic: Feed whose starting positions should be saved.
+
+    Raises:
+        OffsetError: The group already has a position, or verification failed.
+        KafkaException: Kafka could not read or save the positions.
+    """
     partitions = _partitions(client, topic)
     if any(position.offset != OFFSET_INVALID for position in _committed(client, partitions)):
         raise OffsetError(f"{topic}: the group already has committed offsets; use normal startup or recover offsets")
@@ -171,6 +214,8 @@ def _resume_offsets(client: Consumer, partitions: list[TopicPartition]) -> list[
     """Resume each partition at its saved or earliest available offset."""
     offsets = _committed(client, partitions)
     for position in offsets:
+        # low is the oldest retained record; high is the next write position.
+        # Missing or unusable saved positions resume at low, with a warning.
         low, high = client.get_watermark_offsets(position, timeout=10)
         if not low <= position.offset <= high:
             gap = f"[{position.offset}, {low})" if 0 <= position.offset < low else "unknown"
@@ -202,6 +247,16 @@ def ingest(engine: Engine, record: Record) -> None:
     """Save a new revision and its job together, or record why it was rejected.
 
     Replaying a record reuses the saved revision or rejection.
+
+    Only a newly inserted revision gets a job. A revision already imported
+    by backfill is therefore not queued when it later arrives from Kafka.
+
+    Args:
+        engine: Shared database connection pool.
+        record: Source bytes and their Kafka location.
+
+    Raises:
+        DBAPIError: The transaction failed; the caller must not advance Kafka.
     """
     coordinates = {"topic": record.topic, "partition": record.partition, "offset": record.offset}
     job_id = None
@@ -247,9 +302,23 @@ def ingest(engine: Engine, record: Record) -> None:
 
 
 def consume(client: Consumer, engine: Engine, stop: Event, topic: str = TOPIC) -> None:
-    """Check the saved offsets, then process records until asked to stop."""
+    """Resume saved positions and process records until asked to stop.
+
+    Args:
+        client: Kafka client owned and closed by the caller.
+        engine: Shared database connection pool.
+        stop: Set to stop polling. A successful in-flight database write still
+            has its Kafka position saved before returning.
+        topic: Feed to consume.
+
+    Raises:
+        Reconnect: The session must restart to recover its reading position.
+        KafkaException: A Kafka operation failed.
+        DBAPIError: A database error cannot be retried.
+    """
 
     def assign(consumer: Consumer, partitions: list[TopicPartition]) -> None:
+        """Restore positions whenever Kafka assigns partitions to this client."""
         offsets = _resume_offsets(consumer, partitions)
         consumer.assign(offsets)
         logger.info("listening topic=%s partitions=%s", topic, [offset.partition for offset in offsets])
@@ -288,12 +357,22 @@ def consume(client: Consumer, engine: Engine, stop: Event, topic: str = TOPIC) -
                 stop.wait(1)
                 continue
             # The database write is done. A replay is safe if this commit fails.
+            # Kafka saves the next record to read, hence offset + 1.
             _commit(client, [TopicPartition(record.topic, record.partition, record.offset + 1)])
             break
 
 
 def run_consumer(factory: Callable[[], Consumer], engine: Engine, stop: Event) -> None:
-    """Rebuild the client when a session needs to resume from broker offsets."""
+    """Reconnect after temporary Kafka failures until shutdown is requested.
+
+    Permanent errors propagate to the command-line entry point. Every opened
+    client is closed before retrying or returning.
+
+    Args:
+        factory: Create a fresh Kafka client for each connection attempt.
+        engine: Connection pool owned and closed by the caller.
+        stop: Set to stop consuming or interrupt the wait before reconnecting.
+    """
     delay = 1
     while not stop.is_set():
         client = factory()
@@ -312,6 +391,7 @@ def run_consumer(factory: Callable[[], Consumer], engine: Engine, stop: Event) -
         if not stop.is_set():
             if monotonic() - started >= RECONNECT_RESET_AFTER:
                 delay = 1
+            # Vary the delay so disconnected consumers do not all retry at once.
             retry_delay = uniform(delay / 2, delay)
             logger.info("reopening Kafka session in %.2fs", retry_delay)
             stop.wait(retry_delay)

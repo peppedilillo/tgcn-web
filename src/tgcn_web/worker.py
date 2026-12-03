@@ -1,13 +1,26 @@
-"""Claim and parse circular revisions from the PostgreSQL queue."""
+"""Take queued revisions, parse them, and publish completed results.
+
+A job moves from pending to running, then to done or failed. A temporary
+parser failure can return it to pending with a delay before the next attempt.
+
+A claim gives one worker a limited time to finish a job. Regular renewals
+(heartbeats) extend that time while the parser runs in a separate thread.
+If the worker disappears, another worker can recover the expired claim.
+The attempt number prevents an old worker from saving a late result.
+
+Each database operation uses a short transaction. The parser never holds a
+database connection. Completion saves the result, adds a stream event, and
+marks the job done in one transaction, so readers see all three together.
+"""
 
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED
 from concurrent.futures import Future
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import wait
+from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
 from threading import Event
+from threading import Thread
+from time import monotonic
 
 import openai
 from sqlalchemy import Connection
@@ -29,7 +42,16 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class QueueSettings:
-    """Timing and attempt limits for workers sharing a queue."""
+    """Timing and attempt limits for workers sharing a queue.
+
+    Attributes:
+        max_attempts: Total attempts allowed, including the first one.
+        lease_seconds: Time a claim remains valid without renewal.
+        heartbeat_seconds: Time between renewals; keep below lease_seconds.
+        retry_seconds: Delay after the first failed attempt. Each later
+            failure doubles this delay.
+        poll_seconds: Wait between queue checks and database retries.
+    """
 
     max_attempts: int = 3
     lease_seconds: float = 120
@@ -40,12 +62,28 @@ class QueueSettings:
 
 @dataclass(frozen=True)
 class Job:
-    """The revision to parse and the attempt that claimed it."""
+    """The revision to parse and the attempt that claimed it.
+
+    Attributes:
+        id: Database job ID.
+        circular_id: Database revision ID, not NASA's circular ID.
+        attempts: Attempt number assigned when the job was claimed.
+        revision: Saved source data for this exact revision.
+    """
 
     id: int
     circular_id: int
     attempts: int
     revision: Revision
+
+
+@contextmanager
+def _transaction(engine: Engine):
+    """Bound database waits so the worker can renew its claim or stop."""
+    with engine.begin() as connection:
+        connection.execute(text("SET LOCAL lock_timeout = '2s'"))
+        connection.execute(text("SET LOCAL statement_timeout = '10s'"))
+        yield connection
 
 
 def _log(job: Job, status: str, *, error=None, retry_at=None) -> None:
@@ -96,11 +134,18 @@ def _fail_locked(connection: Connection, job: Job, error: str, retry: bool, sett
 def recover_expired(engine: Engine, settings: QueueSettings) -> bool:
     """Count one expired claim as a failed attempt.
 
+    Schedule a retry if attempts remain; otherwise mark the job failed.
+    The attempt was already counted when claimed, so do not increment it.
+
+    Args:
+        engine: Shared database connection pool.
+        settings: Attempt limit and retry delay.
+
     Returns:
         True if a claim was recovered.
     """
     error = "claim expired before the worker recorded an outcome"
-    with engine.begin() as connection:
+    with _transaction(engine) as connection:
         row = connection.execute(text("""
             SELECT id, circular_id, attempts FROM jobs
             WHERE status = 'running' AND claim_expires_at <= clock_timestamp()
@@ -117,10 +162,15 @@ def recover_expired(engine: Engine, settings: QueueSettings) -> bool:
 def claim(engine: Engine, settings: QueueSettings) -> Job | None:
     """Claim a job before starting the parser.
 
+    Args:
+        engine: Shared database connection pool.
+        settings: Duration of the new claim.
+
     Returns:
         The claimed job, or None if no job is ready to claim.
     """
-    with engine.begin() as connection:
+    with _transaction(engine) as connection:
+        # Skip jobs another worker has locked instead of waiting for them.
         row = connection.execute(
             text("""
             WITH due AS (
@@ -145,6 +195,7 @@ def claim(engine: Engine, settings: QueueSettings) -> Job | None:
 
 def _lock_current(connection: Connection, job: Job) -> bool:
     """Check that this attempt still owns the job."""
+    # The same job can be running again under a newer attempt number.
     params = {"id": job.id, "attempts": job.attempts}
     locked = connection.execute(
         text("""
@@ -168,10 +219,15 @@ def _lock_current(connection: Connection, job: Job) -> bool:
 def renew(engine: Engine, job: Job, settings: QueueSettings) -> bool:
     """Give this attempt more time to finish.
 
+    Args:
+        engine: Shared database connection pool.
+        job: The attempt whose claim should be extended.
+        settings: Duration of the renewed claim.
+
     Returns:
         True if the claim was extended. False if this attempt lost it.
     """
-    with engine.begin() as connection:
+    with _transaction(engine) as connection:
         if not _lock_current(connection, job):
             return False
         connection.execute(
@@ -185,7 +241,12 @@ def renew(engine: Engine, job: Job, settings: QueueSettings) -> bool:
 
 
 def complete(engine: Engine, job: Job, output: Output) -> bool:
-    """Save the output and mark the job done in the same transaction.
+    """Save the output, publish its position, and mark the job done together.
+
+    Args:
+        engine: Shared database connection pool.
+        job: The attempt that produced the output.
+        output: Parser result for this job's circular and revision.
 
     Returns:
         False if this attempt lost its claim. Otherwise, True.
@@ -197,10 +258,21 @@ def complete(engine: Engine, job: Job, output: Output) -> bool:
     if (output.info.circularId, output.info.circular_version) != (job.revision.external_id, job.revision.version):
         raise ValueError("parser output circular ID or version does not match the claimed revision")
     payload = output.to_json()
-    with engine.begin() as connection:
+    with _transaction(engine) as connection:
+        # Assign stream IDs in commit order. A sequence alone could let a
+        # later ID commit first, causing clients to skip the earlier event.
+        connection.execute(text("LOCK TABLE stream_events IN SHARE ROW EXCLUSIVE MODE"))
+        # The claim can expire while waiting for the publication lock.
         if not _lock_current(connection, job):
             return False
-        store_parse(connection, job.circular_id, output, payload)
+        parsed_row_id = store_parse(connection, job.circular_id, output, payload)
+        connection.execute(
+            text("""
+            INSERT INTO stream_events (id, parse_id)
+            SELECT COALESCE(MAX(id), 0) + 1, :parse_id FROM stream_events
+        """),
+            {"parse_id": parsed_row_id},
+        )
         connection.execute(
             text("""
             UPDATE jobs SET status = 'done', claim_expires_at = NULL WHERE id = :id
@@ -214,15 +286,25 @@ def complete(engine: Engine, job: Job, output: Output) -> bool:
 def fail(engine: Engine, job: Job, error: Exception, settings: QueueSettings) -> bool:
     """Save the error and schedule another attempt if the job can retry.
 
+    Connection failures, invalid model output, and selected HTTP errors can
+    retry within the attempt limit. Other parser errors mark the job failed.
+
+    Args:
+        engine: Shared database connection pool.
+        job: The attempt that failed.
+        error: Parser or result-validation error to record.
+        settings: Attempt limit and retry delay.
+
     Returns:
         True if the error was saved. False if this attempt lost its claim.
     """
+    # Error messages can contain characters PostgreSQL text cannot store.
     message = f"{type(error).__name__}: {error}".replace("\x00", "\\x00")
     message = message.encode("utf-8", errors="backslashreplace").decode("utf-8")
     retry = isinstance(error, (openai.APIConnectionError, ModelOutputError)) or (
         isinstance(error, openai.APIStatusError) and (error.status_code in {408, 409, 429} or error.status_code >= 500)
     )
-    with engine.begin() as connection:
+    with _transaction(engine) as connection:
         if not _lock_current(connection, job):
             return False
         status, retry_at = _fail_locked(connection, job, message, retry, settings)
@@ -243,23 +325,26 @@ def _keep_claim(engine: Engine, job: Job, settings: QueueSettings, stop: Event) 
                 return False
 
 
-def _persist(engine: Engine, job: Job, result: Future[Output], settings: QueueSettings) -> bool:
-    """Record a finished parser call under its original claim."""
-    try:
-        output = result.result()
-    except Exception as error:
-        return fail(engine, job, error, settings)
-    try:
-        return complete(engine, job, output)
-    except (ValueError, DataError) as error:
-        return fail(engine, job, error, settings)
-
-
 def _save_outcome(engine: Engine, job: Job, result: Future[Output], settings: QueueSettings, stop: Event) -> None:
     """Retry the database write without running the parser again."""
+    try:
+        output = result.result()
+        parse_error = None
+    except Exception as error:
+        output = None
+        parse_error = error
     while True:
         try:
-            saved = _persist(engine, job, result, settings)
+            if parse_error is not None:
+                saved = fail(engine, job, parse_error, settings)
+            else:
+                try:
+                    saved = complete(engine, job, output)
+                except (ValueError, DataError) as error:
+                    # A result we cannot store is a job failure, not a reason
+                    # to keep retrying the same database write.
+                    parse_error = error
+                    continue
             if not saved:
                 logger.warning("claim lost for job_id=%s attempt=%s", job.id, job.attempts)
             return
@@ -277,34 +362,57 @@ def _save_outcome(engine: Engine, job: Job, result: Future[Output], settings: Qu
 def _parse_revision(parse: Callable[[Circular], Output], revision: Revision) -> Output:
     """Check that the publication date is usable before calling the parser."""
     circular = revision.to_circular()
-    _ = circular.date  # Normalization needs the publication year.
+    _ = circular.date  # The parser needs the publication year to resolve dates.
     return parse(circular)
 
 
 def run_worker(
     engine: Engine, parse: Callable[[Circular], Output], stop: Event, settings: QueueSettings = QueueSettings()
 ) -> None:
-    """Run a worker until asked to stop, renewing claims during parser calls."""
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="parser") as executor:
-        while not stop.is_set():
-            try:
-                recover_expired(engine, settings)
-                job = claim(engine, settings)
-            except DBAPIError as error:
-                if not temporary_database_error(error):
-                    raise
-                logger.warning("database error polling jobs: %s", error)
-                stop.wait(settings.poll_seconds)
-                continue
-            if job is None:
-                stop.wait(settings.poll_seconds)
-                continue
+    """Process jobs one at a time while renewing their claims.
 
-            result = executor.submit(_parse_revision, parse, job.revision)
-            while not wait([result], timeout=settings.heartbeat_seconds, return_when=FIRST_COMPLETED).done:
+    Stopping during parsing leaves the claim to expire for later recovery.
+    Losing a claim during parsing ends the loop and discards any late result.
+    Temporary database failures retry, while other database errors propagate.
+
+    Args:
+        engine: Connection pool owned and closed by the caller.
+        parse: Function that turns a circular into a parser result.
+        stop: Set this event to request shutdown without waiting for parsing.
+        settings: Claim timing, retry delays, and attempt limit.
+    """
+    while not stop.is_set():
+        try:
+            recover_expired(engine, settings)
+            job = claim(engine, settings)
+        except DBAPIError as error:
+            if not temporary_database_error(error):
+                raise
+            logger.warning("database error polling jobs: %s", error)
+            stop.wait(settings.poll_seconds)
+            continue
+        if job is None:
+            stop.wait(settings.poll_seconds)
+            continue
+
+        result: Future[Output] = Future()
+        # Parsing has no database access. A stuck call must not prevent exit.
+        Thread(target=_run_parse, args=(parse, job.revision, result), daemon=True, name="parser").start()
+        heartbeat_at = monotonic() + settings.heartbeat_seconds
+        while not result.done():
+            if stop.wait(min(settings.poll_seconds, max(0, heartbeat_at - monotonic()))):
+                return
+            if monotonic() >= heartbeat_at:
                 if not _keep_claim(engine, job, settings, stop):
                     logger.warning("claim lost for job_id=%s attempt=%s", job.id, job.attempts)
-                    wait([result])
-                    break
-            else:
-                _save_outcome(engine, job, result, settings, stop)
+                    return
+                heartbeat_at = monotonic() + settings.heartbeat_seconds
+        _save_outcome(engine, job, result, settings, stop)
+
+
+def _run_parse(parse: Callable[[Circular], Output], revision: Revision, result: Future[Output]) -> None:
+    """Deliver a parser outcome without letting its thread own database state."""
+    try:
+        result.set_result(_parse_revision(parse, revision))
+    except BaseException as error:
+        result.set_exception(error)

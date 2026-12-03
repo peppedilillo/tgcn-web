@@ -123,6 +123,8 @@ def test_concurrent_matching_insertions(engine, files, monkeypatch, consumer_fir
         second_started.set()
         return store(connection, revision)
 
+    # Force both writers to encounter the same revision before the first
+    # commits. Only a consumer that inserts the revision should create a job.
     first_module, second_module = (consumer, backfill) if consumer_first else (backfill, consumer)
     monkeypatch.setattr(first_module, "store_revision", first)
     monkeypatch.setattr(second_module, "store_revision", second)

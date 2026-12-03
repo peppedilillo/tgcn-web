@@ -1,4 +1,16 @@
-"""Create the application tables and the current revisions view."""
+"""Create the tables shared by ingestion, parsing, imports, and the API.
+
+``circulars`` stores one row per NASA ID and revision number. Foreign keys
+named circular_id refer to that row's database ID, not NASA's ID.
+``current_revisions`` selects the highest version whether parsed or not.
+
+``parsed`` holds results: its id is a database row ID, while parse_id is the
+parser's UUID. ``stream_events.parse_id`` refers to parsed.id; each event's
+own id is the position HTTP clients save for reconnecting.
+
+``jobs`` tracks live parsing, with at most one job per revision.
+``rejected_records`` keeps invalid Kafka messages by their feed location.
+"""
 
 from alembic import op
 
@@ -33,6 +45,7 @@ def upgrade() -> None:
               AND newer.version > revision.version
         )
     """)
+    # PostgreSQL json preserves supplied text, including number formatting.
     op.execute("""
         CREATE TABLE parsed (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -43,6 +56,15 @@ def upgrade() -> None:
         )
     """)
     op.execute("CREATE INDEX parsed_latest ON parsed (circular_id, completed_at DESC, id DESC)")
+    # Workers assign event IDs under a table lock to preserve commit order.
+    op.execute("""
+        CREATE TABLE stream_events (
+            id bigint PRIMARY KEY CHECK (id > 0),
+            parse_id bigint NOT NULL UNIQUE REFERENCES parsed (id)
+        )
+    """)
+    # A pending job has a due time; a running job has a claim expiry.
+    # The checks below enforce both directions of these rules.
     op.execute("""
         CREATE TABLE jobs (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -73,5 +95,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Drop the application view and tables."""
     op.execute("DROP VIEW current_revisions")
-    for name in ("rejected_records", "jobs", "parsed", "circulars"):
+    for name in ("rejected_records", "jobs", "stream_events", "parsed", "circulars"):
         op.drop_table(name)

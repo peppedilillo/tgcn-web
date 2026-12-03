@@ -1,18 +1,37 @@
-"""Read-only HTTP API for parsed NASA GCN Circulars."""
+"""Read saved parser results through HTTP lookups and a live event stream.
 
+Lookups select the newest revision first. If it has no result yet, an older
+revision's result is not used. The stream reads the separate ``stream_events``
+table populated by the worker, so archive imports do not appear in it.
+
+Return stored JSON directly to preserve imported fields and number values.
+The route response models describe the API without rewriting that JSON.
+"""
+
+from asyncio import sleep
 from contextlib import asynccontextmanager
+from time import monotonic
 
 from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi import Query
+from fastapi import Request
 from fastapi import Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import Engine
 from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
 from tgcn import Output
 
 from .db import database
 from .records import BIGINT_MAX
 
+_STREAM_BATCH_SIZE = 100
+_STREAM_POLL_SECONDS = 1
+_STREAM_HEARTBEAT_SECONDS = 20
+
+# LATERAL runs this selection for each revision in the outer query.
+# The row ID breaks ties when two parses have the same completion time.
 _LOOKUP_PARSE = """
     JOIN LATERAL (
         SELECT output::text AS output
@@ -24,18 +43,49 @@ _LOOKUP_PARSE = """
 """
 
 
+def _stream_position(header: str | None, highest: int) -> int:
+    """Validate the requested position before opening the response."""
+    if header is None:
+        return highest
+    if not header.isascii() or not header.isdigit():
+        raise HTTPException(400, "Invalid Last-Event-ID")
+    position = header.lstrip("0") or "0"
+    maximum = str(highest)
+    # Compare before converting so even very long headers return HTTP 400.
+    if (len(position), position) > (len(maximum), maximum):
+        raise HTTPException(400, "Last-Event-ID is beyond the end of the stream")
+    return int(position)
+
+
+def _stream_batch(engine: Engine, position: int):
+    """Read a bounded batch and release its connection before returning."""
+    with engine.connect() as connection:
+        return connection.execute(
+            text("""
+            SELECT event.id, parsed.output::text
+            FROM stream_events AS event JOIN parsed ON parsed.id = event.parse_id
+            WHERE event.id > :position
+            ORDER BY event.id
+            LIMIT :limit
+        """),
+            {"position": position, "limit": _STREAM_BATCH_SIZE},
+        ).all()
+
+
 def create_app(engine: Engine | None = None) -> FastAPI:
     """Build the API.
 
     Args:
-        engine: Optional database engine supplied by the caller.
+        engine: Optional connection pool, which remains owned by the caller.
+            If omitted, the app creates and closes its own pool.
 
     Returns:
-        A FastAPI application with the circular download routes.
+        A FastAPI application with circular download and streaming routes.
     """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        """Keep one connection pool for the application's lifetime."""
         app.state.engine = engine if engine is not None else database()
         try:
             yield
@@ -45,8 +95,72 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     app = FastAPI(title="tgcn circulars API", lifespan=lifespan)
 
+    @app.get("/stream", response_class=StreamingResponse)
+    def stream(request: Request) -> StreamingResponse:
+        """Receive new parsed circulars as they become available.
+
+        The connection stays open so new parsed circulars can stream to you as they
+        arrive. Each event includes an `id` and the full parsed circular in `data`.
+        This ID identifies your position in the stream, rather than a circular ID.
+
+        By default, only new parsed circulars are sent, starting with an initial `id`
+        to bookmark your position. To reconnect, send your last received ID in the
+        `Last-Event-ID` header and you will receive everything after that ID, followed
+        by new updates. Use `Last-Event-ID: 0` to receive all saved circulars since the
+        stream began.
+
+        The header must contain a whole number from 0 to the latest stream ID. Other
+        values return HTTP 400.
+
+        When there are no new circulars, a heartbeat comment is sent about every 20
+        seconds to keep the connection active.
+        """
+        with app.state.engine.connect() as connection:
+            highest = connection.execute(text("SELECT COALESCE(MAX(id), 0) FROM stream_events")).scalar_one()
+        header = request.headers.get("Last-Event-ID")
+        position = _stream_position(header, highest)
+
+        async def events():
+            """Poll in short batches without holding a database connection."""
+            cursor = position
+            heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
+            if header is None:
+                # Save a reconnect position even if no result arrives yet.
+                yield f"id: {cursor}\n\n"
+            while not await request.is_disconnected():
+                # Database calls are synchronous; keep them off the event loop.
+                batch = await run_in_threadpool(_stream_batch, app.state.engine, cursor)
+                for event_id, payload in batch:
+                    if await request.is_disconnected():
+                        return
+                    # SSE requires a data prefix on every line of the JSON.
+                    lines = payload.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                    cursor = event_id
+                    heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
+                    yield f"id: {event_id}\n" + "".join(f"data: {line}\n" for line in lines) + "\n"
+                if not batch:
+                    if monotonic() >= heartbeat_at:
+                        heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
+                        yield ": heartbeat\n\n"
+                    await sleep(_STREAM_POLL_SECONDS)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @app.get("/circulars/available")
     def available() -> list[tuple[int, int]]:
+        """List NASA GCN circular IDs with a parsed circular.
+
+        If a circular has been edited, it is listed only when its newest version has
+        a result.
+
+        IDs are grouped into Python-like ranges. Each pair includes the first number
+        and stops before the second: `[12, 15]` means circulars 12, 13, and 14.
+        Returns `[]` if none are available.
+        """
         with app.state.engine.connect() as connection:
             ids = connection.execute(text("""
                 SELECT revision.external_id
@@ -64,6 +178,13 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @app.get("/circulars", response_model=list[Output])
     def by_event(event_id: str = Query(alias="eventId")) -> Response:
+        """Get results for circulars matching an event ID.
+
+        For edited circulars, only the latest version's event ID is checked.
+        Circulars whose newest version has no result yet are not returned. Returns
+        `[]` if none match.
+        """
+        # PostgreSQL cannot store NUL, so this value cannot match an event.
         if "\x00" in event_id:
             return Response("[]", media_type="application/json")
         with app.state.engine.connect() as connection:
@@ -81,6 +202,12 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @app.get("/circulars/{id}", response_model=Output)
     def by_id(id: int) -> Response:
+        """Get a circular's result by its NASA circular ID.
+
+        If the circular has been edited, returns a parsed circular for its latest
+        version. Returns HTTP 404 if the circular is missing or its latest version
+        has no result yet.
+        """
         if not 0 <= id <= BIGINT_MAX:
             raise HTTPException(404, "Parsed circular not found")
         with app.state.engine.connect() as connection:
