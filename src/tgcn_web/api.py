@@ -93,7 +93,16 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             if engine is None:
                 app.state.engine.dispose()
 
-    app = FastAPI(title="tgcn-web REST/SSE API", lifespan=lifespan)
+    app = FastAPI(
+        title="tgcn-web REST/SSE API",
+        description=(
+            "Download and stream machine-readable NASA GCN Circulars. "
+            "Results are parsed automatically by language models and may contain "
+            "errors. The original GCN Circular is the authoritative source: check it "
+            "at [gcn.nasa.gov/circulars](https://gcn.nasa.gov/circulars)."
+        ),
+        lifespan=lifespan,
+    )
 
     @app.get("/health", include_in_schema=False)
     def health() -> dict[str, str]:
