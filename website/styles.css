@@ -5,7 +5,12 @@ body {
     left: 50.25pt;
     width: 480pt;
     border: 0px;
-    font-size: 10pt;
+    font-family: "Barlow";
+    font-size: 12pt;
     font-weight: 400;
     background-color: #FCFCFB;
+}
+
+h2, h3, strong {
+    font-weight: 600;
 }
