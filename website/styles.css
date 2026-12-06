@@ -1,3 +1,16 @@
+@font-face {
+    font-family: "Barlow";
+    src: url("fonts/barlow-400.woff2") format("woff2");
+    font-weight: 400;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Barlow";
+    src: url("fonts/barlow-600.woff2") format("woff2");
+    font-weight: 600;
+    font-display: swap;
+}
 
 body {
     position: absolute;
@@ -5,7 +18,7 @@ body {
     left: 50.25pt;
     width: 480pt;
     border: 0px;
-    font-family: "Barlow";
+    font-family: "Barlow", sans-serif;
     font-size: 12pt;
     font-weight: 400;
     background-color: #FCFCFB;
