@@ -30,8 +30,8 @@ def test_health(client):
 
 
 def test_empty_lookups(client):
-    assert client.get("/circulars/121").status_code == 404
-    for route in ("/circulars?eventId=e1", "/circulars/available"):
+    assert client.get("/v1/circulars/121").status_code == 404
+    for route in ("/v1/circulars?eventId=e1", "/v1/circulars/available"):
         response = client.get(route)
         assert response.status_code == 200
         assert response.json() == []
@@ -42,7 +42,7 @@ def test_latest_revision_wins(engine, files, client):
     older = output(121, 1, completed=datetime(2026, 1, 2, tzinfo=UTC))
     insert(engine, *files([source(121, 2), source(121, 1)], [latest, older]))
 
-    assert client.get("/circulars/121").json() == latest
+    assert client.get("/v1/circulars/121").json() == latest
     revisions = rows(engine, "circulars")
     assert [row["version"] for row in revisions] == [2, 1]
     assert len({row["id"] for row in revisions}) == 2
@@ -54,7 +54,7 @@ def test_latest_parse_and_tie_break(engine, files, client, timestamps_tie):
     p2 = output(completed=None if timestamps_tie else datetime(2026, 1, 2, tzinfo=UTC))
     insert(engine, *files([source(), source()], [p2, p1]))
 
-    response = client.get("/circulars/121")
+    response = client.get("/v1/circulars/121")
     assert response.status_code == 200
     assert response.json() == (p1 if timestamps_tie else p2)
     (revision,) = rows(engine, "circulars")
@@ -65,8 +65,8 @@ def test_event_changes_with_latest_revision(engine, files, client):
     p123, p124_v1, p124_v2 = output(123), output(124), output(124, 2)
     insert(engine, *files([source(123), source(124), source(124, 2, eventId="e2")], [p123, p124_v1, p124_v2]))
 
-    assert client.get("/circulars?eventId=e1").json() == [p123]
-    assert client.get("/circulars?eventId=e2").json() == [p124_v2]
+    assert client.get("/v1/circulars?eventId=e1").json() == [p123]
+    assert client.get("/v1/circulars?eventId=e2").json() == [p124_v2]
 
 
 def test_event_results_in_nasa_id_order(engine, files, client):
@@ -74,7 +74,7 @@ def test_event_results_in_nasa_id_order(engine, files, client):
     outputs = [output(n) for n in ids]
     insert(engine, *files([source(n) for n in ids], outputs))
 
-    assert client.get("/circulars?eventId=e1").json() == [outputs[1], outputs[2], outputs[0]]
+    assert client.get("/v1/circulars?eventId=e1").json() == [outputs[1], outputs[2], outputs[0]]
 
 
 def test_event_preserves_imported_json(engine, files, client):
@@ -82,7 +82,7 @@ def test_event_preserves_imported_json(engine, files, client):
     del parsed["info"]["circular_version"]
     insert(engine, *files([source()], [parsed]))
 
-    assert client.get("/circulars?eventId=e1").text == f"[{json.dumps(parsed)}]"
+    assert client.get("/v1/circulars?eventId=e1").text == f"[{json.dumps(parsed)}]"
 
 
 def test_available_ranges_exclude_unparsed_latest_revision(engine, files, client):
@@ -92,6 +92,6 @@ def test_available_ranges_exclude_unparsed_latest_revision(engine, files, client
     insert(engine, *files(sources, outputs))
     ingest(engine, Record("gcn.circulars", 0, 0, json.dumps(source(10, 2, eventId="shared")).encode()))
 
-    assert client.get("/circulars/available").json() == [[7, 10], [12, 13]]
-    assert client.get("/circulars/10").status_code == 404
-    assert client.get("/circulars?eventId=shared").json() == [outputs[1]]
+    assert client.get("/v1/circulars/available").json() == [[7, 10], [12, 13]]
+    assert client.get("/v1/circulars/10").status_code == 404
+    assert client.get("/v1/circulars?eventId=shared").json() == [outputs[1]]

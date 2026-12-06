@@ -61,10 +61,10 @@ def test_worker_uses_each_revision_and_renews_during_parse(engine):
             deliver(engine, offset=1, version=2, eventId="e2")
             finish_v1.set()
             assert second.wait(10)
-            assert client.get("/circulars/124").status_code == 404
+            assert client.get("/v1/circulars/124").status_code == 404
             finish_v2.set()
             eventually(lambda: [job["status"] for job in rows(engine, "jobs")] == ["done", "done"])
-            assert client.get("/circulars/124").json()["info"]["circular_version"] == 2
+            assert client.get("/v1/circulars/124").json()["info"]["circular_version"] == 2
         finally:
             stop.set()
             finish_v1.set()

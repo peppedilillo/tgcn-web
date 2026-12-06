@@ -29,10 +29,10 @@ dc run --rm migrate
 # Run once for a new group to skip existing records.
 dc run --rm consumer tgcn-web consumer --initialize-offsets
 dc up -d --wait api consumer worker
-curl --retry 5 --retry-connrefused http://127.0.0.1:8000/circulars/available
+curl --retry 5 --retry-connrefused http://127.0.0.1:8000/v1/circulars/available
 ```
 
-`/circulars/available` returns `[]` until results are parsed or imported.
+`/v1/circulars/available` returns `[]` until results are parsed or imported.
 The development API reloads when you edit the source. Restart the consumer
 and worker to load their code changes. Set `API_ADDR` and `API_PORT` to
 change the host address and port.
@@ -145,10 +145,10 @@ stream events.
 
 | Route | Result                                                                      |
 | --- |-----------------------------------------------------------------------------|
-| `/circulars/available` | Available NASA IDs as Python-like ranges. `[12, 15]` means 12, 13, and 14.  |
-| `/circulars/{id}` | Latest parse of the circular's newest revision.                             |
-| `/circulars?eventId=...` | Parsed circulars matching the newest revision's event ID, in NASA ID order. |
-| `/stream` | Results from completed live jobs, sent as server-sent events.               |
+| `/v1/circulars/available` | Available NASA IDs as Python-like ranges. `[12, 15]` means 12, 13, and 14.  |
+| `/v1/circulars/{id}` | Latest parse of the circular's newest revision.                             |
+| `/v1/circulars?eventId=...` | Parsed circulars matching the newest revision's event ID, in NASA ID order. |
+| `/v1/stream` | Results from completed live jobs, sent as server-sent events.               |
 
 Lookups always use the newest revision. Until it has a parse, the circular
 is absent from lists and its ID lookup returns 404, even if an older revision
@@ -157,7 +157,7 @@ has a result.
 Watch new results:
 
 ```sh
-curl -N http://127.0.0.1:8000/stream
+curl -N http://127.0.0.1:8000/v1/stream
 ```
 
 The stream first sends its current position, then new results. To reconnect,

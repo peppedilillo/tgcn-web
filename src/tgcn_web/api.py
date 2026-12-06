@@ -12,6 +12,7 @@ from asyncio import sleep
 from contextlib import asynccontextmanager
 from time import monotonic
 
+from fastapi import APIRouter
 from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi import Query
@@ -111,7 +112,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             connection.execute(text("SELECT 1"))
         return {"status": "ok"}
 
-    @app.get("/stream", response_class=StreamingResponse)
+    # Public routes live under a version prefix so they can change without breaking clients.
+    v1 = APIRouter(prefix="/v1")
+
+    @v1.get("/stream", response_class=StreamingResponse)
     def stream(request: Request) -> StreamingResponse:
         """Receive new parsed circulars as they become available.
 
@@ -166,7 +170,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.get("/circulars/available")
+    @v1.get("/circulars/available")
     def available() -> list[tuple[int, int]]:
         """List NASA GCN circular IDs with a parsed circular.
 
@@ -192,7 +196,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                     ranges.append((circular_id, circular_id + 1))
         return ranges
 
-    @app.get("/circulars", response_model=list[Output])
+    @v1.get("/circulars", response_model=list[Output])
     def by_event(event_id: str = Query(alias="eventId")) -> Response:
         """Get results for circulars matching an event ID.
 
@@ -216,7 +220,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             ).scalars().all()
         return Response("[" + ", ".join(outputs) + "]", media_type="application/json")
 
-    @app.get("/circulars/{id}", response_model=Output)
+    @v1.get("/circulars/{id}", response_model=Output)
     def by_id(id: int) -> Response:
         """Get a circular's result by its NASA circular ID.
 
@@ -240,4 +244,5 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             raise HTTPException(404, "Parsed circular not found")
         return Response(payload, media_type="application/json")
 
+    app.include_router(v1)
     return app

@@ -73,7 +73,7 @@ def parsed_event(block):
 
 def test_new_stream_starts_at_current_position_then_sends_revision(engine, client):
     finish(engine)
-    with client.stream("GET", "/stream") as response:
+    with client.stream("GET", "/v1/stream") as response:
         assert response.status_code == 200
         assert response.headers["content-type"] == "text/event-stream; charset=utf-8"
         assert response.headers["cache-control"] == "no-cache"
@@ -87,23 +87,23 @@ def test_new_stream_starts_at_current_position_then_sends_revision(engine, clien
 
 
 def test_empty_stream_position_can_resume_after_disconnect(engine, client):
-    with client.stream("GET", "/stream") as response:
+    with client.stream("GET", "/v1/stream") as response:
         (initial,) = next(blocks(response))
         assert initial == "id: 0"
     expected = finish(engine)
-    with client.stream("GET", "/stream", headers={"Last-Event-ID": initial[4:]}) as response:
+    with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": initial[4:]}) as response:
         assert parsed_event(next(blocks(response))) == (1, expected)
 
 
 def test_resume_replays_missed_entries_after_api_restart_then_stays_live(engine):
     first = finish(engine)
     with TestClient(api.create_app(engine)) as client:
-        with client.stream("GET", "/stream", headers={"Last-Event-ID": "0"}) as response:
+        with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "0"}) as response:
             saved, actual = parsed_event(next(blocks(response)))
             assert actual == first
     missed = [finish(engine, version=version) for version in (2, 3)]
     with TestClient(api.create_app(engine)) as restarted:
-        with restarted.stream("GET", "/stream", headers={"Last-Event-ID": str(saved)}) as response:
+        with restarted.stream("GET", "/v1/stream", headers={"Last-Event-ID": str(saved)}) as response:
             events = blocks(response)
             assert [parsed_event(next(events)) for _ in missed] == [(2, missed[0]), (3, missed[1])]
             latest = finish(engine, version=4)
@@ -143,7 +143,7 @@ def test_completion_lock_orders_commits_without_blocking_readers(engine, client)
 
                 eventually(second_is_waiting, timeout=5)
                 assert not second.done()
-                with client.stream("GET", "/stream", headers={"Last-Event-ID": "0"}) as response:
+                with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "0"}) as response:
                     assert parsed_event(next(blocks(response))) == (1, earlier)
                 assert [row["id"] for row in rows(engine, "stream_events")] == [1]
             finally:
@@ -153,7 +153,7 @@ def test_completion_lock_orders_commits_without_blocking_readers(engine, client)
     finally:
         event.remove(engine, "after_cursor_execute", hold_first)
     assert [row["id"] for row in rows(engine, "stream_events")] == [1, 2, 3]
-    with client.stream("GET", "/stream", headers={"Last-Event-ID": "2"}) as response:
+    with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "2"}) as response:
         assert parsed_event(next(blocks(response))) == (3, rows(engine, "parsed")[-1]["output"])
 
 
@@ -235,7 +235,7 @@ def test_writer_completion_is_streamed_by_reader_role(engine, monkeypatch):
     try:
         expected = finish(writer)
         with TestClient(api.create_app(reader)) as client:
-            with client.stream("GET", "/stream", headers={"Last-Event-ID": "0"}) as response:
+            with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "0"}) as response:
                 assert parsed_event(next(blocks(response))) == (1, expected)
     finally:
         reader.dispose()
@@ -244,7 +244,7 @@ def test_writer_completion_is_streamed_by_reader_role(engine, monkeypatch):
 
 @pytest.mark.parametrize("position", ["", "-1", "+1", "1.0", " 0", "0 ", "x", "1\n", "\xb2", "9" * 5000])
 def test_malformed_positions_return_400_before_streaming(client, position):
-    response = client.get("/stream", headers={"Last-Event-ID": position.encode("latin-1")})
+    response = client.get("/v1/stream", headers={"Last-Event-ID": position.encode("latin-1")})
     assert response.status_code == 400
     assert response.headers["content-type"] == "application/json"
 
@@ -253,12 +253,12 @@ def test_malformed_positions_return_400_before_streaming(client, position):
 def test_positions_beyond_end_return_400(engine, client, populated):
     if populated:
         finish(engine)
-    assert client.get("/stream", headers={"Last-Event-ID": "2"}).status_code == 400
+    assert client.get("/v1/stream", headers={"Last-Event-ID": "2"}).status_code == 400
 
 
 def test_leading_zeros_are_valid_including_long_positions(engine, client):
     expected = finish(engine)
-    with client.stream("GET", "/stream", headers={"Last-Event-ID": "0" * 5000}) as response:
+    with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "0" * 5000}) as response:
         assert parsed_event(next(blocks(response))) == (1, expected)
 
 
@@ -272,7 +272,7 @@ def test_multiline_stored_json_and_unicode_are_preserved(engine, client):
     with engine.begin() as connection:
         store_parse(connection, job.circular_id, parsed, raw)
     assert complete(engine, job, parsed)
-    with client.stream("GET", "/stream", headers={"Last-Event-ID": "0"}) as response:
+    with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "0"}) as response:
         block = next(blocks(response))
         assert len(block) > 2
         assert parsed_event(block) == (1, payload)
@@ -292,7 +292,7 @@ def test_replay_reads_bounded_batches_without_holding_connections(engine, client
         return batch
 
     monkeypatch.setattr(api, "_stream_batch", checked_read)
-    with client.stream("GET", "/stream", headers={"Last-Event-ID": "0"}) as response:
+    with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "0"}) as response:
         events = blocks(response)
         for position, payload in enumerate(expected, start=1):
             assert parsed_event(next(events)) == (position, payload)
@@ -303,7 +303,7 @@ def test_replay_reads_bounded_batches_without_holding_connections(engine, client
 def test_heartbeat_repeats_while_idle_then_data_resets_deadline(engine, client, monkeypatch):
     clock = [0]
     monkeypatch.setattr(api, "monotonic", lambda: clock[0])
-    with client.stream("GET", "/stream") as response:
+    with client.stream("GET", "/v1/stream") as response:
         events = blocks(response)
         assert next(events) == ["id: 0"]
         clock[0] = 20
@@ -328,7 +328,7 @@ def test_disconnect_stops_polling_and_returns_connection(engine, client, monkeyp
         return batch
 
     monkeypatch.setattr(api, "_stream_batch", record_read)
-    with client.stream("GET", "/stream") as response:
+    with client.stream("GET", "/v1/stream") as response:
         assert next(blocks(response)) == ["id: 0"]
         assert polled.wait(5)
         assert engine.pool.checkedout() == 0
