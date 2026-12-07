@@ -28,9 +28,9 @@
       "api": "responses",
       "model": "openai/gpt-6-luna",
       "parameters": {
-        "max_output_tokens": 8192,
+        "max_output_tokens": 16384,
         "reasoning": {
-          "effort": "medium"
+          "effort": "high"
         },
         "text": {
           "verbosity": "low"
@@ -44,6 +44,9 @@
         "max_output_tokens": 16384,
         "reasoning": {
           "effort": "medium"
+        },
+        "text": {
+          "verbosity": "low"
         }
       }
     }
@@ -69,6 +72,9 @@
         "max_output_tokens": 16384,
         "reasoning": {
           "effort": "medium"
+        },
+        "text": {
+          "verbosity": "low"
         }
       }
     }
