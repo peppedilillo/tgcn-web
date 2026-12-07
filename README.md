@@ -52,7 +52,11 @@ docker compose -f compose.yaml -f compose.test.yaml down
 
 ### Production environment
 
-Build for the VM’s platform. Replace `REGISTRY/tgcn-web:VERSION` with your image tag:
+CI builds an arm64 image for every commit on `main` that passes the tests and
+pushes it to `ghcr.io/peppedilillo/tgcn-web`. The run summary shows the
+`APP_IMAGE` and `APP_IMAGE_DIGEST` lines for `.env.production`. To build by
+hand instead, build for the VM’s platform. Replace `REGISTRY/tgcn-web:VERSION`
+with your image tag:
 
 ```sh
 docker build --target runtime -t REGISTRY/tgcn-web:VERSION .
