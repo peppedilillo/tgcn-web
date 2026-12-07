@@ -94,6 +94,38 @@ print(Output.from_json(data))
     },
 ]
 
+EVENTS = [
+    {
+        "lang": "Shell",
+        "label": "curl",
+        "source": """\
+API=https://HOST/v1
+
+# Latest events
+curl "$API/events"
+
+# Older events
+curl "$API/events?before=43000"
+""",
+    },
+    {
+        "lang": "Python",
+        "label": "Python",
+        "source": """\
+# Latest events and their circulars IDs
+import json
+from urllib.request import urlopen
+
+API = "https://HOST/v1"
+with urlopen(f"{API}/events") as response:
+    events = json.load(response)
+for event in events:
+    ids = event["circularIds"]
+    print(event["eventId"], ids)
+""",
+    },
+]
+
 STREAM = [
     {
         "lang": "Shell",

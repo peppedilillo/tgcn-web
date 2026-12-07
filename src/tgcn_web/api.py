@@ -23,6 +23,8 @@ from fastapi import Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from pydantic import ConfigDict
 from sqlalchemy import Engine
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
@@ -46,6 +48,18 @@ _LOOKUP_PARSE = """
         LIMIT 1
     ) AS latest_parse ON true
 """
+
+
+class Event(BaseModel):
+    """An event with parsed circulars."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    eventId: str
+    """GCN event ID, like `GRB 260607A`."""
+
+    circularIds: list[int]
+    """NASA IDs of the event's parsed circulars, oldest first."""
 
 
 def _stream_position(requested: str | None, highest: int) -> int:
@@ -189,6 +203,34 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         if payload is None:
             raise HTTPException(404, "Parsed circular not found")
         return Response(payload, media_type="application/json")
+
+    @v1.get("/events", openapi_extra={"x-codeSamples": samples.EVENTS})
+    def events(
+        before: int = Query(None, description="Return events whose first circular has a NASA ID lower than this.",),
+        limit: int = Query(100, ge=1, le=1000, description="Return at most this many events.",),
+    ) -> list[Event]:
+        """List events with parsed circulars, newest first.
+
+        Events are ordered by their first circular. To read older events, pass the
+        last item's `circularIds[0]` as `before`. A page shorter than `limit` is the
+        last one. Use `/v1/circulars?eventId=...` to download an event's circulars.
+        """
+        before_filter = "HAVING min(revision.external_id) < :before" if before is not None else ""
+        with app.state.engine.connect() as connection:
+            rows = connection.execute(
+                text(f"""
+                    SELECT revision.event_id, array_agg(revision.external_id ORDER BY revision.external_id)
+                    FROM current_revisions AS revision
+                    WHERE revision.event_id IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM parsed WHERE circular_id = revision.id)
+                    GROUP BY revision.event_id
+                    {before_filter}
+                    ORDER BY min(revision.external_id) DESC
+                    LIMIT :limit
+                """),
+                {"before": before, "limit": limit},
+            ).all()
+        return [Event(eventId=event_id, circularIds=circular_ids) for event_id, circular_ids in rows]
 
     app.include_router(v1)
 

@@ -47,7 +47,7 @@ def test_browsers_may_send_last_event_id_cross_origin(client):
 
 def test_empty_lookups(client):
     assert client.get("/v1/circulars/121").status_code == 404
-    for route in ("/v1/circulars", "/v1/circulars?eventId=e1"):
+    for route in ("/v1/circulars", "/v1/circulars?eventId=e1", "/v1/events"):
         response = client.get(route)
         assert response.status_code == 200
         assert response.json() == []
@@ -152,9 +152,10 @@ def test_before_accepts_any_integer(engine, files, client, before, expected):
     assert len(client.get("/v1/circulars", params={"before": before}).json()) == expected
 
 
+@pytest.mark.parametrize("route", ["/v1/circulars", "/v1/events"])
 @pytest.mark.parametrize("limit", [0, 1001])
-def test_out_of_range_limit_returns_422(client, limit):
-    assert client.get("/v1/circulars", params={"limit": limit}).status_code == 422
+def test_out_of_range_limit_returns_422(client, route, limit):
+    assert client.get(route, params={"limit": limit}).status_code == 422
 
 
 def test_large_responses_are_gzipped(engine, files, client):
@@ -164,3 +165,33 @@ def test_large_responses_are_gzipped(engine, files, client):
     response = client.get("/v1/circulars", headers={"Accept-Encoding": "gzip"})
     assert response.headers["content-encoding"] == "gzip"
     assert len(response.json()) == 10
+
+
+def test_events_start_with_newest(engine, files, client):
+    events = {121: "e1", 122: "e2", 123: "e1", 124: None}
+    insert(engine, *files([source(n, eventId=e) for n, e in events.items()], [output(n) for n in events]))
+
+    assert client.get("/v1/events").json() == [
+        {"eventId": "e2", "circularIds": [122]},
+        {"eventId": "e1", "circularIds": [121, 123]},
+    ]
+
+
+def test_event_pages_cover_every_event_once(engine, files, client):
+    ids = range(121, 126)
+    insert(engine, *files([source(n, eventId=f"e{n}") for n in ids], [output(n) for n in ids]))
+
+    pages, params = [], {"limit": 2}
+    while page := client.get("/v1/events", params=params).json():
+        pages.append(page)
+        params["before"] = page[-1]["circularIds"][0]
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert [event["eventId"] for page in pages for event in page] == [f"e{n}" for n in reversed(ids)]
+
+
+def test_events_use_newest_parsed_revision(engine, files, client):
+    sources = [source(121, eventId="e1"), source(121, 2, eventId="e2"), source(122, eventId="e3")]
+    insert(engine, *files(sources, [output(121), output(121, 2), output(122)]))
+    ingest(engine, Record("gcn.circulars", 0, 0, json.dumps(source(122, 2, eventId="e3")).encode()))
+
+    assert client.get("/v1/events").json() == [{"eventId": "e2", "circularIds": [121]}]
