@@ -308,7 +308,6 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         },
     )
     def stream(
-        request: Request,
         last_event_id: str = Header(
             None,
             alias="Last-Event-ID",
@@ -350,7 +349,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             if requested is None:
                 # Save a reconnect position even if no result arrives yet.
                 yield f"id: {cursor}\n\n"
-            while not await request.is_disconnected():
+            # StreamingResponse stops this generator when the client disconnects. Don't
+            # check `request.is_disconnected()` here: it cancels a scope to return fast,
+            # and that cancellation can arrive late and kill a healthy stream.
+            while True:
                 try:
                     # Database calls are synchronous; keep them off the event loop.
                     batch = await run_in_threadpool(_stream_batch, app.state.engine, cursor)
@@ -358,8 +360,6 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                     # Keep clients connected while the database is down; heartbeats continue.
                     batch = []
                 for event_id, payload in batch:
-                    if await request.is_disconnected():
-                        return
                     # SSE requires a data prefix on every line of the JSON.
                     lines = payload.replace("\r\n", "\n").replace("\r", "\n").split("\n")
                     cursor = event_id
