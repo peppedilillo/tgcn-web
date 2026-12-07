@@ -68,9 +68,9 @@ the repository without a tag and `APP_IMAGE_DIGEST` to the published
 HTTPS certificate.
 The worker configuration and import files must be readable by UID 10001.
 
-Point `DOMAIN` at the VM and open ports 80 and 443. For the first launch, get
-a certificate, initialize the Kafka position, and start all services.
-Initialization skips existing Kafka records.
+Point `DOMAIN` and `www.DOMAIN` at the VM and open ports 80 and 443. For the
+first launch, get a certificate, initialize the Kafka position, and start all
+services. Initialization skips existing Kafka records.
 
 ```sh
 dc() { docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
@@ -84,8 +84,9 @@ dc run --rm consumer tgcn-web consumer --initialize-offsets
 dc up -d --wait
 ```
 
-nginx serves the website and the API over HTTPS at `DOMAIN`. Certificates
-renew automatically. Data persists in `tgcn-production-db`.
+nginx serves the website and the API over HTTPS at `DOMAIN`, and redirects
+`www.DOMAIN` there. Certificates renew automatically. Data persists in
+`tgcn-production-db`.
 
 On later starts, resume from the saved Kafka position without initializing:
 

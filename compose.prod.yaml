@@ -99,6 +99,7 @@ services:
       - --agree-tos
       - --cert-name=tgcn
       - --domain=${DOMAIN:?Set DOMAIN to the public host name}
+      - --domain=www.${DOMAIN}
       - --email=${LETSENCRYPT_EMAIL:?Set LETSENCRYPT_EMAIL for expiry notices}
 
   # Dump the database once a day and keep the last BACKUP_KEEP_DAYS days.
