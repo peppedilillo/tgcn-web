@@ -140,3 +140,9 @@ Each file contains one JSON object per line. Matching lines must describe
 the same circular and revision. One invalid pair rolls back the whole import;
 matching data already stored is reused. Imports create no parsing jobs or
 stream events.
+
+
+## LLM usage disclosure
+
+This codebase was almost entirely vibe coded, under my design, by Sol 5.6 and 
+Opus 5.5.
