@@ -16,6 +16,7 @@ from fastapi import APIRouter
 from fastapi import FastAPI
 from fastapi import Header
 from fastapi import HTTPException
+from fastapi import Path
 from fastapi import Query
 from fastapi import Request
 from fastapi import Response
@@ -29,7 +30,6 @@ from tgcn import Output
 
 from . import samples
 from .db import database
-from .records import BIGINT_MAX
 
 _STREAM_BATCH_SIZE = 100
 _STREAM_POLL_SECONDS = 1
@@ -164,16 +164,18 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             ).scalars().all()
         return Response("[" + ", ".join(outputs) + "]", media_type="application/json")
 
-    @v1.get("/circulars/{id}", response_model=Output, openapi_extra={"x-codeSamples": samples.CIRCULAR})
-    def by_id(id: int) -> Response:
-        """Get a circular's result by its NASA circular ID.
+    @v1.get(
+        "/circulars/{id}",
+        response_model=Output,
+        responses={404: {"description": "No parsed circular with this ID."}},
+        openapi_extra={"x-codeSamples": samples.CIRCULAR},
+    )
+    def circular(id: int = Path(description="NASA circular ID.", examples=[43284])) -> Response:
+        """Get a parsed circular by its NASA ID.
 
-        If the circular has been edited, returns a parsed circular for its latest
-        version. Returns HTTP 404 if the circular is missing or its latest version
-        has no result yet.
+        For edited circulars, returns a parsed circular for its latest version.
+        Returns HTTP 404 if there is none.
         """
-        if not 0 <= id <= BIGINT_MAX:
-            raise HTTPException(404, "Parsed circular not found")
         with app.state.engine.connect() as connection:
             payload = connection.execute(
                 text(f"""

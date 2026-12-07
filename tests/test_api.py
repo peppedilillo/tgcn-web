@@ -53,6 +53,11 @@ def test_empty_lookups(client):
         assert response.json() == []
 
 
+@pytest.mark.parametrize("circular_id", [-1, 2**70])
+def test_unknown_ids_return_404(client, circular_id):
+    assert client.get(f"/v1/circulars/{circular_id}").status_code == 404
+
+
 def test_latest_revision_wins(engine, files, client):
     latest = output(121, 2)
     older = output(121, 1, completed=datetime(2026, 1, 2, tzinfo=UTC))
