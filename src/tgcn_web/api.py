@@ -20,6 +20,7 @@ from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy import Engine
 from sqlalchemy import text
@@ -113,6 +114,8 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         allow_methods=["GET"],
         allow_headers=["Last-Event-ID"],
     )
+    # Pages of JSON shrink a lot when compressed. Starlette leaves the stream alone.
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
 
     @app.get("/health", include_in_schema=False)
     def health() -> dict[str, str]:
@@ -124,53 +127,67 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     # Public routes live under a version prefix so they can change without breaking clients.
     v1 = APIRouter(prefix="/v1")
 
-    @v1.get("/circulars/available")
-    def available() -> list[tuple[int, int]]:
-        """List NASA GCN circular IDs with a parsed circular.
-
-        If a circular has been edited, it is listed only when its newest version has
-        a result.
-
-        IDs are grouped into Python-like ranges. Each pair includes the first number
-        and stops before the second: `[12, 15]` means circulars 12, 13, and 14.
-        Returns `[]` if none are available.
-        """
-        with app.state.engine.connect() as connection:
-            ids = connection.execute(text("""
-                SELECT revision.external_id
-                FROM current_revisions AS revision
-                WHERE EXISTS (SELECT 1 FROM parsed WHERE circular_id = revision.id)
-                ORDER BY revision.external_id
-            """)).scalars()
-            ranges: list[tuple[int, int]] = []
-            for circular_id in ids:
-                if ranges and ranges[-1][1] == circular_id:
-                    ranges[-1] = ranges[-1][0], circular_id + 1
-                else:
-                    ranges.append((circular_id, circular_id + 1))
-        return ranges
-
     @v1.get("/circulars", response_model=list[Output])
-    def by_event(event_id: str = Query(alias="eventId")) -> Response:
-        """Get results for circulars matching an event ID.
+    def circulars(
+        before: int | None = Query(None, description="Return circulars with a NASA ID lower than this.",),
+        limit: int = Query(100, ge=1, le=1000, description="Return at most this many circulars.",),
+        event_id: str | None = Query(None, alias="eventId", description="Return only circulars with this event ID.",),
+    ) -> Response:
+        """List parsed circulars, newest first, optionally filtering by an event ID.
 
-        For edited circulars, only the latest version's event ID is checked.
-        Circulars whose newest version has no result yet are not returned. Returns
-        `[]` if none match.
+        For edited circulars, returns a parsed circular for its latest
+        version. Returns `[]` when nothing matches.
+
+        To read older circulars, pass the last item's `info.circularId` as
+        `before`. A page shorter than `limit` is the last one.
+
+        **Example:** download parsed circular about `GRB 260607A`.
+
+        ```python
+        import json
+        from urllib.parse import urlencode
+        from urllib.request import urlopen
+        from tgcn import Output
+
+        query = urlencode({"eventId": "GRB 260607A"})
+        with urlopen(f"https://HOST/v1/circulars?{query}") as response:
+            circulars = [Output.model_validate(item) for item in json.load(response)]
+        ```
+
+        **Example:** download every parsed circular, using `tgcn`.
+
+        ```python
+        import json
+        from urllib.request import urlopen
+        from tgcn import Output
+
+        circulars, query = [], "limit=1000"
+        while True:
+            with urlopen(f"https://HOST/v1/circulars?{query}") as response:
+                page = json.load(response)
+            circulars += [Output.model_validate(item) for item in page]
+            if len(page) < 1000:
+                break
+            query = f"limit=1000&before={page[-1]['info']['circularId']}"
+        ```
         """
         # PostgreSQL cannot store NUL, so this value cannot match an event.
-        if "\x00" in event_id:
+        if event_id is not None and "\x00" in event_id:
             return Response("[]", media_type="application/json")
+        # Filter only on the parameters the client sent.
+        before_filter = "AND revision.external_id < :before" if before is not None else ""
+        event_filter = "AND revision.event_id = :event_id" if event_id is not None else ""
         with app.state.engine.connect() as connection:
             outputs = connection.execute(
                 text(f"""
                     SELECT latest_parse.output
                     FROM current_revisions AS revision
                     {_LOOKUP_PARSE}
-                    WHERE revision.event_id = :event_id
-                    ORDER BY revision.external_id
+                    WHERE true {before_filter} {event_filter}
+                    ORDER BY revision.external_id DESC
+                    LIMIT :limit
                 """),
-                {"event_id": event_id},
+                {"before": before, "limit": limit, "event_id": event_id},
             ).scalars().all()
         return Response("[" + ", ".join(outputs) + "]", media_type="application/json")
 

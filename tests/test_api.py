@@ -30,7 +30,7 @@ def test_health(client):
 
 
 def test_any_website_can_read_the_api(client):
-    response = client.get("/v1/circulars/available", headers={"Origin": "https://example.org"})
+    response = client.get("/v1/circulars", headers={"Origin": "https://example.org"})
     assert response.headers["access-control-allow-origin"] == "*"
 
 
@@ -47,7 +47,7 @@ def test_browsers_may_send_last_event_id_cross_origin(client):
 
 def test_empty_lookups(client):
     assert client.get("/v1/circulars/121").status_code == 404
-    for route in ("/v1/circulars?eventId=e1", "/v1/circulars/available"):
+    for route in ("/v1/circulars", "/v1/circulars?eventId=e1"):
         response = client.get(route)
         assert response.status_code == 200
         assert response.json() == []
@@ -85,12 +85,12 @@ def test_event_changes_with_latest_revision(engine, files, client):
     assert client.get("/v1/circulars?eventId=e2").json() == [p124_v2]
 
 
-def test_event_results_in_nasa_id_order(engine, files, client):
+def test_event_results_start_with_newest(engine, files, client):
     ids = [127, 123, 125]
     outputs = [output(n) for n in ids]
     insert(engine, *files([source(n) for n in ids], outputs))
 
-    assert client.get("/v1/circulars?eventId=e1").json() == [outputs[1], outputs[2], outputs[0]]
+    assert client.get("/v1/circulars?eventId=e1").json() == [outputs[0], outputs[2], outputs[1]]
 
 
 def test_event_preserves_imported_json(engine, files, client):
@@ -101,13 +101,61 @@ def test_event_preserves_imported_json(engine, files, client):
     assert client.get("/v1/circulars?eventId=e1").text == f"[{json.dumps(parsed)}]"
 
 
-def test_available_ranges_exclude_unparsed_latest_revision(engine, files, client):
-    ids = [12, 9, 7, 8, 10]
-    sources = [source(n, eventId="shared" if n == 9 else "e1") for n in ids]
+def test_list_starts_with_newest(engine, files, client):
+    ids = [127, 123, 125]
     outputs = [output(n) for n in ids]
-    insert(engine, *files(sources, outputs))
-    ingest(engine, Record("gcn.circulars", 0, 0, json.dumps(source(10, 2, eventId="shared")).encode()))
+    insert(engine, *files([source(n) for n in ids], outputs))
 
-    assert client.get("/v1/circulars/available").json() == [[7, 10], [12, 13]]
-    assert client.get("/v1/circulars/10").status_code == 404
-    assert client.get("/v1/circulars?eventId=shared").json() == [outputs[1]]
+    assert client.get("/v1/circulars").json() == [outputs[0], outputs[2], outputs[1]]
+
+
+def test_pages_cover_every_circular_once(engine, files, client):
+    ids = range(121, 126)
+    outputs = [output(n) for n in ids]
+    insert(engine, *files([source(n) for n in ids], outputs))
+
+    pages, params = [], {"limit": 2}
+    while page := client.get("/v1/circulars", params=params).json():
+        pages.append(page)
+        params["before"] = page[-1]["info"]["circularId"]
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert sum(pages, []) == outputs[::-1]
+
+
+def test_event_filter_combines_with_paging(engine, files, client):
+    ids = [121, 122, 123, 124]
+    outputs = [output(n) for n in ids]
+    insert(engine, *files([source(n, eventId="e2" if n == 122 else "e1") for n in ids], outputs))
+
+    page = client.get("/v1/circulars", params={"eventId": "e1", "before": 124, "limit": 1}).json()
+    assert page == [outputs[2]]
+
+
+def test_unparsed_newest_revision_hides_circular(engine, files, client):
+    p122 = output(122)
+    insert(engine, *files([source(121), source(122)], [output(121), p122]))
+    ingest(engine, Record("gcn.circulars", 0, 0, json.dumps(source(121, 2)).encode()))
+
+    assert client.get("/v1/circulars").json() == [p122]
+    assert client.get("/v1/circulars/121").status_code == 404
+
+
+@pytest.mark.parametrize("before, expected", [(-(2**70), 0), (2**70, 2)])
+def test_before_accepts_any_integer(engine, files, client, before, expected):
+    insert(engine, *files([source(121), source(122)], [output(121), output(122)]))
+
+    assert len(client.get("/v1/circulars", params={"before": before}).json()) == expected
+
+
+@pytest.mark.parametrize("limit", [0, 1001])
+def test_out_of_range_limit_returns_422(client, limit):
+    assert client.get("/v1/circulars", params={"limit": limit}).status_code == 422
+
+
+def test_large_responses_are_gzipped(engine, files, client):
+    ids = range(121, 131)
+    insert(engine, *files([source(n) for n in ids], [output(n) for n in ids]))
+
+    response = client.get("/v1/circulars", headers={"Accept-Encoding": "gzip"})
+    assert response.headers["content-encoding"] == "gzip"
+    assert len(response.json()) == 10
