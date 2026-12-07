@@ -242,18 +242,41 @@ def test_writer_completion_is_streamed_by_reader_role(engine, monkeypatch):
         writer.dispose()
 
 
+def test_after_parameter_resumes_without_bookmark(engine, client):
+    finish(engine)
+    expected = finish(engine, version=2)
+    with client.stream("GET", "/v1/stream", params={"after": "1"}) as response:
+        assert parsed_event(next(blocks(response))) == (2, expected)
+
+
+def test_last_event_id_header_overrides_after_parameter(engine, client):
+    finish(engine)
+    expected = finish(engine, version=2)
+    with client.stream("GET", "/v1/stream", params={"after": "0"}, headers={"Last-Event-ID": "1"}) as response:
+        assert parsed_event(next(blocks(response))) == (2, expected)
+
+
+def position_request(where, position):
+    """Send a position through the header or the `after` query parameter."""
+    if where == "header":
+        return {"headers": {"Last-Event-ID": position.encode("latin-1")}}
+    return {"params": {"after": position}}
+
+
+@pytest.mark.parametrize("where", ["header", "query"])
 @pytest.mark.parametrize("position", ["", "-1", "+1", "1.0", " 0", "0 ", "x", "1\n", "\xb2", "9" * 5000])
-def test_malformed_positions_return_400_before_streaming(client, position):
-    response = client.get("/v1/stream", headers={"Last-Event-ID": position.encode("latin-1")})
+def test_malformed_positions_return_400_before_streaming(client, where, position):
+    response = client.get("/v1/stream", **position_request(where, position))
     assert response.status_code == 400
     assert response.headers["content-type"] == "application/json"
 
 
+@pytest.mark.parametrize("where", ["header", "query"])
 @pytest.mark.parametrize("populated", [False, True])
-def test_positions_beyond_end_return_400(engine, client, populated):
+def test_positions_beyond_end_return_400(engine, client, where, populated):
     if populated:
         finish(engine)
-    assert client.get("/v1/stream", headers={"Last-Event-ID": "2"}).status_code == 400
+    assert client.get("/v1/stream", **position_request(where, "2")).status_code == 400
 
 
 def test_leading_zeros_are_valid_including_long_positions(engine, client):

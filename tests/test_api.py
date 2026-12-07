@@ -29,6 +29,22 @@ def test_health(client):
     assert response.json() == {"status": "ok"}
 
 
+def test_any_website_can_read_the_api(client):
+    response = client.get("/v1/circulars/available", headers={"Origin": "https://example.org"})
+    assert response.headers["access-control-allow-origin"] == "*"
+
+
+def test_browsers_may_send_last_event_id_cross_origin(client):
+    preflight = {
+        "Origin": "https://example.org",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "last-event-id",
+    }
+    response = client.options("/v1/stream", headers=preflight)
+    assert response.status_code == 200
+    assert "last-event-id" in response.headers["access-control-allow-headers"].lower()
+
+
 def test_empty_lookups(client):
     assert client.get("/v1/circulars/121").status_code == 404
     for route in ("/v1/circulars?eventId=e1", "/v1/circulars/available"):

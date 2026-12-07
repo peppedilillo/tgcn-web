@@ -14,10 +14,12 @@ from time import monotonic
 
 from fastapi import APIRouter
 from fastapi import FastAPI
+from fastapi import Header
 from fastapi import HTTPException
 from fastapi import Query
 from fastapi import Request
 from fastapi import Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy import Engine
 from sqlalchemy import text
@@ -44,17 +46,17 @@ _LOOKUP_PARSE = """
 """
 
 
-def _stream_position(header: str | None, highest: int) -> int:
+def _stream_position(requested: str | None, highest: int) -> int:
     """Validate the requested position before opening the response."""
-    if header is None:
+    if requested is None:
         return highest
-    if not header.isascii() or not header.isdigit():
-        raise HTTPException(400, "Invalid Last-Event-ID")
-    position = header.lstrip("0") or "0"
+    if not requested.isascii() or not requested.isdigit():
+        raise HTTPException(400, "Invalid stream position")
+    position = requested.lstrip("0") or "0"
     maximum = str(highest)
-    # Compare before converting so even very long headers return HTTP 400.
+    # Compare before converting so even very long values return HTTP 400.
     if (len(position), position) > (len(maximum), maximum):
-        raise HTTPException(400, "Last-Event-ID is beyond the end of the stream")
+        raise HTTPException(400, "Stream position is beyond the end of the stream")
     return int(position)
 
 
@@ -104,6 +106,13 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         ),
         lifespan=lifespan,
     )
+    # Public and read-only, so any website may call it from the browser.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["GET"],
+        allow_headers=["Last-Event-ID"],
+    )
 
     @app.get("/health", include_in_schema=False)
     def health() -> dict[str, str]:
@@ -114,61 +123,6 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     # Public routes live under a version prefix so they can change without breaking clients.
     v1 = APIRouter(prefix="/v1")
-
-    @v1.get("/stream", response_class=StreamingResponse)
-    def stream(request: Request) -> StreamingResponse:
-        """Receive new parsed circulars as they become available.
-
-        The connection stays open so new parsed circulars can stream to you as they
-        arrive. Each event includes an `id` and the full parsed circular in `data`.
-        This ID identifies your position in the stream, rather than a circular ID.
-
-        By default, only new parsed circulars are sent, starting with an initial `id`
-        to bookmark your position. To reconnect, send your last received ID in the
-        `Last-Event-ID` header and you will receive everything after that ID, followed
-        by new updates. Use `Last-Event-ID: 0` to receive all saved circulars since the
-        stream began.
-
-        The header must contain a whole number from 0 to the latest stream ID. Other
-        values return HTTP 400.
-
-        When there are no new circulars, a heartbeat comment is sent about every 20
-        seconds to keep the connection active.
-        """
-        with app.state.engine.connect() as connection:
-            highest = connection.execute(text("SELECT COALESCE(MAX(id), 0) FROM stream_events")).scalar_one()
-        header = request.headers.get("Last-Event-ID")
-        position = _stream_position(header, highest)
-
-        async def events():
-            """Poll in short batches without holding a database connection."""
-            cursor = position
-            heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
-            if header is None:
-                # Save a reconnect position even if no result arrives yet.
-                yield f"id: {cursor}\n\n"
-            while not await request.is_disconnected():
-                # Database calls are synchronous; keep them off the event loop.
-                batch = await run_in_threadpool(_stream_batch, app.state.engine, cursor)
-                for event_id, payload in batch:
-                    if await request.is_disconnected():
-                        return
-                    # SSE requires a data prefix on every line of the JSON.
-                    lines = payload.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-                    cursor = event_id
-                    heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
-                    yield f"id: {event_id}\n" + "".join(f"data: {line}\n" for line in lines) + "\n"
-                if not batch:
-                    if monotonic() >= heartbeat_at:
-                        heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
-                        yield ": heartbeat\n\n"
-                    await sleep(_STREAM_POLL_SECONDS)
-
-        return StreamingResponse(
-            events(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
 
     @v1.get("/circulars/available")
     def available() -> list[tuple[int, int]]:
@@ -245,4 +199,97 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         return Response(payload, media_type="application/json")
 
     app.include_router(v1)
+
+    # TODO: remember to replace localhost with actual hostname once we'll have one!
+    @v1.get(
+        "/stream",
+        response_class=StreamingResponse,
+        responses={
+            200: {
+                "description": "A stream of server-sent events.",
+                "content": {
+                    "text/event-stream": {
+                        "schema": {"type": "string"},
+                        "example": 'id: 1\ndata: {"info": {...}, "claims": [...]}\n\n',
+                    }
+                },
+            },
+            400: {"description": "Stream position is not a whole number from 0 to the latest ID."},
+        },
+    )
+    def stream(
+        request: Request,
+        last_event_id: str | None = Header(
+            None,
+            alias="Last-Event-ID",
+            description="Resume after this stream ID. Browsers send it automatically when they reconnect.",
+        ),
+        after: str | None = Query(
+            None,
+            description="Resume after this stream ID. Use `0` to replay the whole stream. "
+            "Ignored if `Last-Event-ID` is set.",
+        ),
+    ) -> StreamingResponse:
+        """Receive new parsed circulars in real time.
+
+        Each event's `data` is a parsed circular. Its `id` is a position in the
+        stream, not a circular ID. A circular can arrive more than once, for example
+        after it is edited: keep the highest `info.circular_version` for each
+        `info.circularId`. While idle, a heartbeat comment is sent about every 20
+        seconds.
+
+        New connections start at the end of the stream and receive an initial `id` to
+        bookmark it. To resume, send your last `id` in `after` or the `Last-Event-ID`
+        header. The stream only holds circulars parsed since the service went live.
+        For older circulars, use the `/v1/circulars` routes.
+
+        **Example:** print parsed circulars as they arrive, using `tgcn` and `httpx2`.
+
+        ```python
+        import httpx2
+        from tgcn import parser
+
+        with httpx2.Client(timeout=60) as client:
+            with client.sse("https://HOST/v1/stream") as events:
+                events.response.raise_for_status()
+                for event in events:
+                    if event.data:  # Skip the initial ID-only message.
+                        print(parser.Output.from_json(event.data))
+        ```
+        """
+        with app.state.engine.connect() as connection:
+            highest = connection.execute(text("SELECT COALESCE(MAX(id), 0) FROM stream_events")).scalar_one()
+        # Browsers resend the header on reconnect, so it beats the stale `after` in the URL.
+        requested = last_event_id if last_event_id is not None else after
+        position = _stream_position(requested, highest)
+
+        async def events():
+            """Poll in short batches without holding a database connection."""
+            cursor = position
+            heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
+            if requested is None:
+                # Save a reconnect position even if no result arrives yet.
+                yield f"id: {cursor}\n\n"
+            while not await request.is_disconnected():
+                # Database calls are synchronous; keep them off the event loop.
+                batch = await run_in_threadpool(_stream_batch, app.state.engine, cursor)
+                for event_id, payload in batch:
+                    if await request.is_disconnected():
+                        return
+                    # SSE requires a data prefix on every line of the JSON.
+                    lines = payload.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                    cursor = event_id
+                    heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
+                    yield f"id: {event_id}\n" + "".join(f"data: {line}\n" for line in lines) + "\n"
+                if not batch:
+                    if monotonic() >= heartbeat_at:
+                        heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
+                        yield ": heartbeat\n\n"
+                    await sleep(_STREAM_POLL_SECONDS)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     return app

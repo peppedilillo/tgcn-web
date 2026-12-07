@@ -140,30 +140,3 @@ Each file contains one JSON object per line. Matching lines must describe
 the same circular and revision. One invalid pair rolls back the whole import;
 matching data already stored is reused. Imports create no parsing jobs or
 stream events.
-
-### HTTP API
-
-| Route | Result                                                                      |
-| --- |-----------------------------------------------------------------------------|
-| `/v1/circulars/available` | Available NASA IDs as Python-like ranges. `[12, 15]` means 12, 13, and 14.  |
-| `/v1/circulars/{id}` | Latest parse of the circular's newest revision.                             |
-| `/v1/circulars?eventId=...` | Parsed circulars matching the newest revision's event ID, in NASA ID order. |
-| `/v1/stream` | Results from completed live jobs, sent as server-sent events.               |
-
-Lookups always use the newest revision. Until it has a parse, the circular
-is absent from lists and its ID lookup returns 404, even if an older revision
-has a result.
-
-Watch new results:
-
-```sh
-curl -N http://127.0.0.1:8000/v1/stream
-```
-
-The stream first sends its current position, then new results. To reconnect,
-send the last received `id` as the `Last-Event-ID` header; results after that
-position are replayed. Use `Last-Event-ID: 0` to read all saved stream events.
-Stream IDs are separate from circular IDs. Idle connections receive heartbeat
-comments about every 20 seconds. Imports do not appear in the stream.
-
-See the [local API docs](http://127.0.0.1:8000/docs) for request details.
