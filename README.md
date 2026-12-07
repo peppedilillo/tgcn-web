@@ -2,6 +2,10 @@
 
 Read NASA GCN Circulars from Kafka, parse them, and serve them over HTTP.
 
+### LLM usage disclosure
+
+This codebase was almost entirely vibe coded with Sol 6.2 and Opus 5.5.
+
 ## Setup
 
 ### Development environment
@@ -12,14 +16,9 @@ From the repository root:
 cp .env.development.example .env.development
 ```
 
-Set three distinct passwords in `.env.development`: `POSTGRES_PASSWORD` for
-database setup, `API_DB_PASSWORD` for the read-only API, and
-`WRITER_DB_PASSWORD` for imports, the consumer, and the worker.
-Set `GCN_CLIENT_ID` and `GCN_CLIENT_SECRET` for Kafka, and `LLM_API_KEY` for
-the parser.
+Fill `.env.development`.
 
-For the first launch, use Docker Compose v2 to initialize the Kafka position
-and start all services. Initialization skips existing Kafka records.
+Start the db, initialize the Kafka offsets and run the application:
 
 ```sh
 dc() { docker compose --env-file .env.development -f compose.yaml -f compose.dev.yaml "$@"; }
@@ -31,11 +30,6 @@ dc run --rm consumer tgcn-web consumer --initialize-offsets
 dc up -d --wait api consumer worker
 curl --retry 5 --retry-connrefused http://127.0.0.1:8000/v1/circulars
 ```
-
-`/v1/circulars` returns `[]` until results are parsed or imported.
-The development API reloads when you edit the source. Restart the consumer
-and worker to load their code changes. Set `API_ADDR` and `API_PORT` to
-change the host address and port.
 
 On later starts, resume from the saved Kafka position without initializing:
 
@@ -53,28 +47,31 @@ docker compose -f compose.yaml -f compose.test.yaml down
 ### Production environment
 
 CI builds an arm64 image for every commit on `main` that passes the tests and
-pushes it to `ghcr.io/peppedilillo/tgcn-web`. The run summary shows the
-`APP_IMAGE` and `APP_IMAGE_DIGEST` lines for `.env.production`. To build by
-hand instead, build for the VM’s platform. Replace `REGISTRY/tgcn-web:VERSION`
-with your image tag:
+pushes it to `ghcr.io/peppedilillo/tgcn-web`. To build by hand instead,
+build for the VM’s platform. Replace `REGISTRY/tgcn-web:VERSION` with your
+image tag:
 
 ```sh
 docker build --target runtime -t REGISTRY/tgcn-web:VERSION .
 docker push REGISTRY/tgcn-web:VERSION
 ```
 
-Copy `compose.yaml`, `compose.prod.yaml`, `tgcn-config.json`, `nginx.conf`,
-`website/`, and `.env.production.example` to the VM. Copy the template to
-`.env.production` and fill in the production credentials. Set `APP_IMAGE` to
-the repository without a tag and `APP_IMAGE_DIGEST` to the published
-`sha256:…` digest. Set `GCN_CLIENT_ID` and `GCN_CLIENT_SECRET` for Kafka,
-`LLM_API_KEY` for the parser, and `DOMAIN` and `LETSENCRYPT_EMAIL` for the
-HTTPS certificate.
-The worker configuration and import files must be readable by UID 10001.
+Clone the repository, then from the repository root:
+
+```sh
+cp .env.production.example .env.production
+```
+
+Fill it.  `KAFKA_GROUP_ID` identifies the consumer's saved reading position.
+Keep it across restarts, and use different groups for development and
+production. Use a new group only if you want to skip existing Kafka records.
+Initialization refuses to overwrite an existing saved position. Without a saved
+position, the consumer starts from the oldest records Kafka still holds, and
+the worker parses them all.
 
 Point `DOMAIN` and `www.DOMAIN` at the VM and open ports 80 and 443. For the
 first launch, get a certificate, initialize the Kafka position, and start all
-services. Initialization skips existing Kafka records.
+services.
 
 ```sh
 dc() { docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
@@ -110,32 +107,21 @@ dc exec -T db sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POS
 dc up -d --wait
 ```
 
+## Applications Summary
 
-## Applications
-
-| Command | Purpose |
-| --- | --- |
-| `tgcn-web api [--reload]` | Serve the HTTP API. Use reload during development. |
+| Command                                    | Purpose                                                                                                               |
+|--------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
+| `tgcn-web api [--reload]`                  | Serve the HTTP API. Use reload during development.                                                                    |
 | `tgcn-web consumer [--initialize-offsets]` | Read NASA’s `gcn.circulars` topic and queue new revisions. The flag skips existing records for a new group and exits. |
-| `tgcn-web worker` | Parse queued revisions using `tgcn-config.json` and save the results. |
-| `tgcn-web migrate [--configure-roles]` | Upgrade the schema. The Compose migration also sets up the reader and writer logins. |
-| `backfill CIRCULARS_JSONL PARSED_JSONL` | Import matching lines from two files in one transaction. |
-
-The consumer saves circulars and queues work in PostgreSQL. The worker
-parses them and saves results. The API reads those results.
-
-`KAFKA_GROUP_ID` identifies the consumer's saved reading position. Keep it
-across restarts; use different groups for development and production.
-Initialize a new group only if you want to skip existing Kafka records.
-Without a usable saved position, normal startup reads the oldest records
-Kafka still holds and logs a warning. Initialization refuses to overwrite
-an existing saved position.
-
+| `tgcn-web worker`                          | Parse queued revisions using `tgcn-config.json` and save the results.                                                 |
+| `tgcn-web migrate [--configure-roles]`     | Upgrade the schema. The Compose migration also sets up the reader and writer logins.                                  |
+| `backfill CIRCULARS_JSONL PARSED_JSONL`    | Import matching lines from two files in one transaction.                                                              |
 
 ### Import existing results
 
 Use the `dc` function for your environment. Put `circulars.jsonl` and
-`parsed.jsonl` in a local `data` directory, then mount it into the container:
+`parsed.jsonl` in a local `data` directory, readable by UID 10001 (for example
+with `chmod a+r`), then mount it into the container:
 
 ```sh
 dc run --rm -v "$PWD/data:/data:ro" backfill
@@ -145,9 +131,3 @@ Each file contains one JSON object per line. Matching lines must describe
 the same circular and revision. One invalid pair rolls back the whole import;
 matching data already stored is reused. Imports create no parsing jobs or
 stream events.
-
-
-## LLM usage disclosure
-
-This codebase was almost entirely vibe coded, under my design, by Sol 5.6 and 
-Opus 5.5.
