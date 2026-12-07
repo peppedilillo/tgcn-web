@@ -330,9 +330,7 @@ def consume(client: Consumer, engine: Engine, stop: Event, topic: str = TOPIC) -
             continue
         if error := message.error():
             if error.code() in {KafkaError._AUTO_OFFSET_RESET, KafkaError.OFFSET_OUT_OF_RANGE}:
-                raise Reconnect(
-                    f"topic={topic} partition={message.partition()} offset={message.offset()}: {error}"
-                )
+                raise Reconnect(f"topic={topic} partition={message.partition()} offset={message.offset()}: {error}")
             if error.code() == KafkaError._PARTITION_EOF:
                 continue
             raise KafkaException(error)

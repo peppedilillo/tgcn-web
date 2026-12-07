@@ -224,8 +224,9 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         before_filter = "AND revision.external_id < :before" if before is not None else ""
         event_filter = "AND revision.event_id = :event_id" if event_id is not None else ""
         with app.state.engine.connect() as connection:
-            outputs = connection.execute(
-                text(f"""
+            outputs = (
+                connection.execute(
+                    text(f"""
                     SELECT latest_parse.output
                     FROM current_revisions AS revision
                     {_LOOKUP_PARSE}
@@ -233,8 +234,11 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                     ORDER BY revision.external_id DESC
                     LIMIT :limit
                 """),
-                {"before": before, "limit": limit, "event_id": event_id},
-            ).scalars().all()
+                    {"before": before, "limit": limit, "event_id": event_id},
+                )
+                .scalars()
+                .all()
+            )
         return Response("[" + ", ".join(outputs) + "]", media_type="application/json")
 
     @v1.get(
@@ -265,8 +269,16 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @v1.get("/events", openapi_extra={"x-codeSamples": samples.EVENTS})
     def events(
-        before: int = Query(None, description="Return events whose first circular has a NASA ID lower than this.",),
-        limit: int = Query(100, ge=1, le=1000, description="Return at most this many events.",),
+        before: int = Query(
+            None,
+            description="Return events whose first circular has a NASA ID lower than this.",
+        ),
+        limit: int = Query(
+            100,
+            ge=1,
+            le=1000,
+            description="Return at most this many events.",
+        ),
     ) -> list[Event]:
         """List events with parsed circulars, newest first.
 
@@ -379,4 +391,5 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
     return app

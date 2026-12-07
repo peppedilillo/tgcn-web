@@ -45,6 +45,7 @@ def engine():
 @pytest.fixture
 def files(tmp_path):
     """Provide a writer for paired source and result JSONL files."""
+
     def write(sources, outputs):
         """Write supplied objects in order, preserving mismatched pair counts."""
         circulars, parsed = tmp_path / "circulars.jsonl", tmp_path / "parsed.jsonl"

@@ -169,9 +169,7 @@ def test_fresh_group_starts_at_end_and_restart_resumes(engine, kafka, caplog):
     assert [row["external_id"] for row in rows(engine, "circulars")] == [2, 3]
 
 
-@pytest.mark.parametrize(
-    ("saved", "gap"), [(2, "[2, 5)"), (consumer.OFFSET_INVALID, "unknown"), (20, "unknown")]
-)
+@pytest.mark.parametrize(("saved", "gap"), [(2, "[2, 5)"), (consumer.OFFSET_INVALID, "unknown"), (20, "unknown")])
 def test_unavailable_checkpoint_replays_retained_records(saved, gap, caplog):
     from unittest.mock import Mock
 
