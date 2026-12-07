@@ -25,7 +25,7 @@ dc() { docker compose --env-file .env.development -f compose.yaml -f compose.dev
 dc build api
 dc up -d --wait db
 dc run --rm migrate
-# Run once for a new group to skip existing records.
+# Run once for a new group, or the worker parses every record Kafka still holds.
 dc run --rm consumer tgcn-web consumer --initialize-offsets
 dc up -d --wait api consumer worker
 curl --retry 5 --retry-connrefused http://127.0.0.1:8000/v1/circulars
@@ -62,12 +62,7 @@ Clone the repository, then from the repository root:
 cp .env.production.example .env.production
 ```
 
-Fill it.  `KAFKA_GROUP_ID` identifies the consumer's saved reading position.
-Keep it across restarts, and use different groups for development and
-production. Use a new group only if you want to skip existing Kafka records.
-Initialization refuses to overwrite an existing saved position. Without a saved
-position, the consumer starts from the oldest records Kafka still holds, and
-the worker parses them all.
+Fill it.
 
 Point `DOMAIN` and `www.DOMAIN` at the VM and open ports 80 and 443. For the
 first launch, get a certificate, initialize the Kafka position, and start all
@@ -76,11 +71,11 @@ services.
 ```sh
 dc() { docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
 dc pull api consumer worker migrate backfill
-# Run once, while port 80 is still free.
+# Get a certificate. Run once, while port 80 is still free.
 dc run --rm --service-ports certificate
 dc up -d --wait db
 dc run --rm migrate
-# Run once for a new group to skip existing records.
+# Run once for a new group, or the worker parses every record Kafka still holds.
 dc run --rm consumer tgcn-web consumer --initialize-offsets
 dc up -d --wait
 ```
