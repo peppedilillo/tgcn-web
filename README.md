@@ -4,7 +4,8 @@ Read NASA GCN Circulars from Kafka, parse them, and serve them over HTTP.
 
 ### LLM usage disclosure
 
-This codebase was almost entirely vibe coded with Sol 6.2 and Opus 5.5.
+I built most of this codebase using Sol 6.2 and Opus 5.5, working off my own 
+design.
 
 ## Setup
 
