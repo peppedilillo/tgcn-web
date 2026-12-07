@@ -117,9 +117,14 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         title="tgcn-web REST/SSE API",
         description=(
             "Download and stream machine-readable NASA GCN Circulars. "
-            "Results are parsed automatically by language models and may contain "
+            "Results are parsed automatically by large language models and may contain "
             "errors. The original GCN Circular is the authoritative source: check it "
-            "at [gcn.nasa.gov/circulars](https://gcn.nasa.gov/circulars)."
+            "at [gcn.nasa.gov/circulars](https://gcn.nasa.gov/circulars).\n\n"
+            "For more info on parsed circular, check the "
+            "[`tgcn` package documentation](https://peppedilillo.github.io/tgcn/).\n\n"
+            "This is a free service shared by many people. To keep it fast for everyone, "
+            "we limit how many requests each IP address can make. If you get an HTTP 429 "
+            "response, please slow down a little, wait a few seconds, and try again."
         ),
         lifespan=lifespan,
     )
@@ -131,7 +136,8 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         allow_headers=["Last-Event-ID"],
     )
     # Pages of JSON shrink a lot when compressed. Starlette leaves the stream alone.
-    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    # Level 6 compresses about as well as the default 9 for much less CPU.
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
     @app.get("/health", include_in_schema=False)
     def health() -> dict[str, str]:
