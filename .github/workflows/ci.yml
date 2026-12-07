@@ -1,11 +1,14 @@
 # Test every push and pull request. Commits on main that pass also get an
-# image on GHCR, ready to deploy by digest.
+# image on GHCR, ready to deploy by digest. Docs and the website skip CI:
+# neither is in the image nor read by the tests.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "website/**"]
   pull_request:
+    paths-ignore: ["**.md", "website/**"]
 
 permissions:
   contents: read
