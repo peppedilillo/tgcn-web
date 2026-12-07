@@ -102,8 +102,8 @@ services:
       - --email=${LETSENCRYPT_EMAIL:?Set LETSENCRYPT_EMAIL for expiry notices}
 
   # Dump the database once a day and keep the last BACKUP_KEEP_DAYS days.
-  # backups/ belongs to this service: keep manual exports elsewhere, as old
-  # .dump files here get pruned.
+  # backups/ belongs to this service: keep manual and other exports elsewhere,
+  # as old .dump files here get pruned.
   backup:
     image: postgres:17-bookworm
     restart: unless-stopped
