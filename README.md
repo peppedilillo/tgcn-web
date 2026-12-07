@@ -46,16 +46,6 @@ docker compose -f compose.yaml -f compose.test.yaml down
 
 ### Production environment
 
-CI builds an arm64 image for every commit on `main` that passes the tests and
-pushes it to `ghcr.io/peppedilillo/tgcn-web`. To build by hand instead,
-build for the VM’s platform. Replace `REGISTRY/tgcn-web:VERSION` with your
-image tag:
-
-```sh
-docker build --target runtime -t REGISTRY/tgcn-web:VERSION .
-docker push REGISTRY/tgcn-web:VERSION
-```
-
 Clone the repository, then from the repository root:
 
 ```sh
@@ -64,14 +54,26 @@ cp .env.production.example .env.production
 
 Fill it.
 
-Point `DOMAIN` and `www.DOMAIN` at the VM and open ports 80 and 443. For the
-first launch, get a certificate, initialize the Kafka position, and start all
-services.
+Point `DOMAIN` and `www.DOMAIN` at the VM and open ports 80 and 443.
+
+From the VM, pull the image:
 
 ```sh
+# Consider adding this to ~/.bashrc.
 dc() { docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml "$@"; }
+# CI pushes an arm64 image to ghcr.io/peppedilillo/tgcn-web for every tested
+# commit on main.
 dc pull api consumer worker migrate backfill
+# To build by hand instead, replace VERSION and run:
+# docker build --target runtime -t ghcr.io/peppedilillo/tgcn-web:VERSION .
+# docker push ghcr.io/peppedilillo/tgcn-web:VERSION
+```
+
+Finally, get a certificate and start the services:
+
+```sh
 # Get a certificate. Run once, while port 80 is still free.
+# Certificates will renew automatically.
 dc run --rm --service-ports certificate
 dc up -d --wait db
 dc run --rm migrate
@@ -79,10 +81,6 @@ dc run --rm migrate
 dc run --rm consumer tgcn-web consumer --initialize-offsets
 dc up -d --wait
 ```
-
-nginx serves the website and the API over HTTPS at `DOMAIN`, and redirects
-`www.DOMAIN` there. Certificates renew automatically. Data persists in
-`tgcn-production-db`.
 
 On later starts, resume from the saved Kafka position without initializing:
 
