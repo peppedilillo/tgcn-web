@@ -29,10 +29,10 @@ dc run --rm migrate
 # Run once for a new group to skip existing records.
 dc run --rm consumer tgcn-web consumer --initialize-offsets
 dc up -d --wait api consumer worker
-curl --retry 5 --retry-connrefused http://127.0.0.1:8000/v1/circulars/available
+curl --retry 5 --retry-connrefused http://127.0.0.1:8000/v1/circulars
 ```
 
-`/v1/circulars/available` returns `[]` until results are parsed or imported.
+`/v1/circulars` returns `[]` until results are parsed or imported.
 The development API reloads when you edit the source. Restart the consumer
 and worker to load their code changes. Set `API_ADDR` and `API_PORT` to
 change the host address and port.
