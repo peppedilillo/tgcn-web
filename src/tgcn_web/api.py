@@ -27,6 +27,7 @@ from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 from tgcn import Output
 
+from . import samples
 from .db import database
 from .records import BIGINT_MAX
 
@@ -127,49 +128,21 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     # Public routes live under a version prefix so they can change without breaking clients.
     v1 = APIRouter(prefix="/v1")
 
-    @v1.get("/circulars", response_model=list[Output])
+    # Optional parameters skip `| None` here and below, which the docs would show as "or null".
+    @v1.get("/circulars", response_model=list[Output], openapi_extra={"x-codeSamples": samples.CIRCULARS})
     def circulars(
-        before: int | None = Query(None, description="Return circulars with a NASA ID lower than this.",),
-        limit: int = Query(100, ge=1, le=1000, description="Return at most this many circulars.",),
-        event_id: str | None = Query(None, alias="eventId", description="Return only circulars with this event ID.",),
+        before: int = Query(None, description="Return circulars with a NASA ID lower than this."),
+        limit: int = Query(100, ge=1, le=1000, description="Return at most this many circulars."),
+        event_id: str = Query(
+            None, alias="eventId", description="Return only circulars with this event ID.", examples=["GRB 260607A"]
+        ),
     ) -> Response:
         """List parsed circulars, newest first, optionally filtering by an event ID.
 
-        For edited circulars, returns a parsed circular for its latest
-        version. Returns `[]` when nothing matches.
-
-        To read older circulars, pass the last item's `info.circularId` as
-        `before`. A page shorter than `limit` is the last one.
-
-        **Example:** download parsed circular about `GRB 260607A`.
-
-        ```python
-        import json
-        from urllib.parse import urlencode
-        from urllib.request import urlopen
-        from tgcn import Output
-
-        query = urlencode({"eventId": "GRB 260607A"})
-        with urlopen(f"https://HOST/v1/circulars?{query}") as response:
-            circulars = [Output.model_validate(item) for item in json.load(response)]
-        ```
-
-        **Example:** download every parsed circular, using `tgcn`.
-
-        ```python
-        import json
-        from urllib.request import urlopen
-        from tgcn import Output
-
-        circulars, query = [], "limit=1000"
-        while True:
-            with urlopen(f"https://HOST/v1/circulars?{query}") as response:
-                page = json.load(response)
-            circulars += [Output.model_validate(item) for item in page]
-            if len(page) < 1000:
-                break
-            query = f"limit=1000&before={page[-1]['info']['circularId']}"
-        ```
+        For edited circulars, returns a parsed circular for its latest version.
+        Returns `[]` when nothing matches. To read older circulars, pass the last
+        item's `info.circularId` as `before`. A page shorter than `limit` is the last
+        one.
         """
         # PostgreSQL cannot store NUL, so this value cannot match an event.
         if event_id is not None and "\x00" in event_id:
@@ -191,7 +164,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             ).scalars().all()
         return Response("[" + ", ".join(outputs) + "]", media_type="application/json")
 
-    @v1.get("/circulars/{id}", response_model=Output)
+    @v1.get("/circulars/{id}", response_model=Output, openapi_extra={"x-codeSamples": samples.CIRCULAR})
     def by_id(id: int) -> Response:
         """Get a circular's result by its NASA circular ID.
 
@@ -217,10 +190,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     app.include_router(v1)
 
-    # TODO: remember to replace localhost with actual hostname once we'll have one!
     @v1.get(
         "/stream",
         response_class=StreamingResponse,
+        openapi_extra={"x-codeSamples": samples.STREAM},
         responses={
             200: {
                 "description": "A stream of server-sent events.",
@@ -236,12 +209,12 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     )
     def stream(
         request: Request,
-        last_event_id: str | None = Header(
+        last_event_id: str = Header(
             None,
             alias="Last-Event-ID",
             description="Resume after this stream ID. Browsers send it automatically when they reconnect.",
         ),
-        after: str | None = Query(
+        after: str = Query(
             None,
             description="Resume after this stream ID. Use `0` to replay the whole stream. "
             "Ignored if `Last-Event-ID` is set.",
@@ -259,20 +232,6 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         bookmark it. To resume, send your last `id` in `after` or the `Last-Event-ID`
         header. The stream only holds circulars parsed since the service went live.
         For older circulars, use the `/v1/circulars` routes.
-
-        **Example:** print parsed circulars as they arrive, using `tgcn` and `httpx2`.
-
-        ```python
-        import httpx2
-        from tgcn import parser
-
-        with httpx2.Client(timeout=60) as client:
-            with client.sse("https://HOST/v1/stream") as events:
-                events.response.raise_for_status()
-                for event in events:
-                    if event.data:  # Skip the initial ID-only message.
-                        print(parser.Output.from_json(event.data))
-        ```
         """
         with app.state.engine.connect() as connection:
             highest = connection.execute(text("SELECT COALESCE(MAX(id), 0) FROM stream_events")).scalar_one()
