@@ -14,7 +14,7 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "pydantic>=2.13.4",
     "sqlalchemy>=2.0",
-    "tgcn>=0.0.1",
+    "tgcn>=0.0.3",
     "uvicorn>=0.34",
 ]
 
