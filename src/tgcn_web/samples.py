@@ -4,8 +4,6 @@ ReDoc reads them from the `x-codeSamples` OpenAPI extension and shows one
 tab per sample in its right panel. That panel is narrow: Python lines up to
 43 characters fit on a laptop screen. curl samples keep full URLs on one
 line so they're easy to copy, even if they run past the edge.
-
-TODO: replace HOST with the public hostname once we have one.
 """
 
 CIRCULARS = [
@@ -14,17 +12,17 @@ CIRCULARS = [
         "label": "curl",
         "source": """\
 # Latest circular
-curl "https://HOST/v1/circulars?limit=1"
+curl "https://tgcn.eu/v1/circulars?limit=1"
 
 # Save the latest 1000 circulars
-curl -o latest.json "https://HOST/v1/circulars?limit=1000"
+curl -o latest.json "https://tgcn.eu/v1/circulars?limit=1000"
 
 # Circulars about one event
-curl -G "https://HOST/v1/circulars" \\
+curl -G "https://tgcn.eu/v1/circulars" \\
   --data-urlencode "eventId=GRB 260607A"
 
 # Older circulars
-curl "https://HOST/v1/circulars?before=43000"
+curl "https://tgcn.eu/v1/circulars?before=43000"
 """,
     },
     {
@@ -37,7 +35,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 from tgcn import Output
 
-API = "https://HOST/v1"
+API = "https://tgcn.eu/v1"
 event = {"eventId": "GRB 260607A"}
 url = f"{API}/circulars?{urlencode(event)}"
 with urlopen(url) as response:
@@ -54,7 +52,7 @@ import json
 from urllib.request import urlopen
 from tgcn import Output
 
-API = "https://HOST/v1"
+API = "https://tgcn.eu/v1"
 query = "limit=1000"
 while True:
     url = f"{API}/circulars?{query}"
@@ -75,7 +73,7 @@ CIRCULAR = [
         "lang": "Shell",
         "label": "curl",
         "source": """\
-curl "https://HOST/v1/circulars/43284"
+curl "https://tgcn.eu/v1/circulars/43284"
 """,
     },
     {
@@ -86,7 +84,7 @@ curl "https://HOST/v1/circulars/43284"
 from urllib.request import urlopen
 from tgcn import Output
 
-API = "https://HOST/v1"
+API = "https://tgcn.eu/v1"
 url = f"{API}/circulars/43284"
 with urlopen(url) as response:
     data = response.read()
@@ -101,10 +99,10 @@ EVENTS = [
         "label": "curl",
         "source": """\
 # Latest events
-curl "https://HOST/v1/events"
+curl "https://tgcn.eu/v1/events"
 
 # Older events
-curl "https://HOST/v1/events?before=43000"
+curl "https://tgcn.eu/v1/events?before=43000"
 """,
     },
     {
@@ -115,7 +113,7 @@ curl "https://HOST/v1/events?before=43000"
 import json
 from urllib.request import urlopen
 
-API = "https://HOST/v1"
+API = "https://tgcn.eu/v1"
 with urlopen(f"{API}/events") as response:
     events = json.load(response)
 for event in events:
@@ -131,10 +129,10 @@ STREAM = [
         "label": "curl",
         "source": """\
 # New circulars in real time
-curl -N "https://HOST/v1/stream"
+curl -N "https://tgcn.eu/v1/stream"
 
 # Resume after your last stream event ID
-curl -N "https://HOST/v1/stream?after=42"
+curl -N "https://tgcn.eu/v1/stream?after=42"
 """,
     },
     {
@@ -146,7 +144,7 @@ import time
 import httpx2
 from tgcn import Output
 
-URL = "https://HOST/v1/stream"
+URL = "https://tgcn.eu/v1/stream"
 client = httpx2.Client(timeout=60)
 pos = {}  # becomes {"after": last ID}
 

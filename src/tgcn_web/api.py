@@ -144,7 +144,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         version="v1",
         # The license covers the parsed data. The code is MIT, see the repository.
         license_info={"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
-        contact={"name": "Giuseppe Dilillo", "email": "giuseppe.dilillo@inaf.it", "url": "https://HOST/"},
+        contact={"name": "Giuseppe Dilillo", "email": "giuseppe.dilillo@inaf.it", "url": "https://tgcn.eu/"},
         description=(
             "Download and stream machine-readable NASA GCN Circulars. "
             "Results are parsed automatically by large language models and may contain "

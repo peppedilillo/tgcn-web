@@ -117,12 +117,12 @@ dc up -d --wait
 The newest circular should be the last one of the gap (43320 in the example):
 
 ```sh
-curl -s "https://HOST/v1/circulars?limit=1"
+curl -s "https://tgcn.eu/v1/circulars?limit=1"
 ```
 
 A new stream connection first prints its position. After a restore, it should
 be above 100,000:
 
 ```sh
-curl -N "https://HOST/v1/stream"
+curl -N "https://tgcn.eu/v1/stream"
 ```
