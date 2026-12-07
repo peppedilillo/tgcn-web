@@ -50,9 +50,22 @@ services:
       - ./website:/usr/share/nginx/html:ro
       - letsencrypt:/etc/letsencrypt:ro
       - acme:/var/www/certbot:ro
-    # Reload every 6 hours to pick up renewed certificates. Open streams survive
-    # a reload, but their old workers linger until the clients disconnect.
-    command: ["/bin/sh", "-c", "while :; do sleep 21600; nginx -s reload; done & exec nginx -g 'daemon off;'"]
+    # Reload only when certbot renews the certificate. Open streams stay on the
+    # old workers, which exit once their clients disconnect. After a change, wait
+    # for certbot to finish switching files, and retry next hour if the reload
+    # fails. `$$` escapes `$`.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        cert=/etc/letsencrypt/live/tgcn/fullchain.pem
+        seen=$$(stat -L -c %Y $$cert)
+        while :; do
+          sleep 3600
+          now=$$(stat -L -c %Y $$cert)
+          [ "$$now" = "$$seen" ] || { sleep 60; nginx -s reload && seen=$$now; }
+        done &
+        exec nginx -g 'daemon off;'
 
   certbot:
     <<: *certbot

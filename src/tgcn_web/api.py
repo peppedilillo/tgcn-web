@@ -26,6 +26,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from sqlalchemy import Engine
+from sqlalchemy import exc
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 from tgcn import Output
@@ -276,6 +277,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         bookmark it. To resume, send your last `id` in `after` or the `Last-Event-ID`
         header. The stream only holds circulars parsed since the service went live.
         For older circulars, use the `/v1/circulars` routes.
+
+        For users keeping the stream open for long: we do our best to keep
+        connections up, but they can drop, for example when we deploy. Monitor
+        heartbeats, and reconnect with your last `id` to pick up where you left off.
         """
         with app.state.engine.connect() as connection:
             highest = connection.execute(text("SELECT COALESCE(MAX(id), 0) FROM stream_events")).scalar_one()
@@ -283,7 +288,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         requested = last_event_id if last_event_id is not None else after
         position = _stream_position(requested, highest)
 
-        async def events():
+        async def messages():
             """Poll in short batches without holding a database connection."""
             cursor = position
             heartbeat_at = monotonic() + _STREAM_HEARTBEAT_SECONDS
@@ -291,8 +296,12 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 # Save a reconnect position even if no result arrives yet.
                 yield f"id: {cursor}\n\n"
             while not await request.is_disconnected():
-                # Database calls are synchronous; keep them off the event loop.
-                batch = await run_in_threadpool(_stream_batch, app.state.engine, cursor)
+                try:
+                    # Database calls are synchronous; keep them off the event loop.
+                    batch = await run_in_threadpool(_stream_batch, app.state.engine, cursor)
+                except (exc.OperationalError, exc.TimeoutError):
+                    # Keep clients connected while the database is down; heartbeats continue.
+                    batch = []
                 for event_id, payload in batch:
                     if await request.is_disconnected():
                         return
@@ -308,7 +317,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                     await sleep(_STREAM_POLL_SECONDS)
 
         return StreamingResponse(
-            events(),
+            messages(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

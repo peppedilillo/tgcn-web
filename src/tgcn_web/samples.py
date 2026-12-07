@@ -144,19 +144,30 @@ curl -N "$API/stream?after=42"
         "lang": "Python",
         "label": "Python",
         "source": """\
-# Stream new circulars in real time
+# Stream circulars, resuming after drops
+import time
 import httpx2
 from tgcn import Output
 
-API = "https://HOST/v1"
+URL = "https://HOST/v1/stream"
 client = httpx2.Client(timeout=60)
-with client.sse(f"{API}/stream") as events:
-    events.response.raise_for_status()
-    for event in events:
-        # The first event only has an ID.
-        if not event.data:
-            continue
-        print(Output.from_json(event.data))
+pos = {}  # becomes {"after": last ID}
+
+
+def messages():
+    with client.sse(URL, params=pos) as es:
+        for event in es:
+            pos["after"] = event.id
+            if event.data:
+                yield event.data
+
+
+while True:
+    try:
+        for data in messages():
+            print(Output.from_json(data))
+    except httpx2.HTTPError:
+        time.sleep(10)  # then resume
 """,
     },
 ]

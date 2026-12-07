@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import event
+from sqlalchemy import exc
 from sqlalchemy import text
 from test_consumer import eventually
 
@@ -337,6 +338,28 @@ def test_heartbeat_repeats_while_idle_then_data_resets_deadline(engine, client, 
         assert parsed_event(next(events)) == (1, expected)
         clock[0] = 60
         assert next(events) == [": heartbeat"]
+
+
+def test_stream_survives_database_outage(engine, client, monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(api, "monotonic", lambda: clock[0])
+    read = api._stream_batch
+    failed = []
+
+    def unavailable(engine, position):
+        failed.append(position)
+        raise exc.OperationalError("SELECT", {}, Exception("database is down"))
+
+    monkeypatch.setattr(api, "_stream_batch", unavailable)
+    with client.stream("GET", "/v1/stream") as response:
+        events = blocks(response)
+        assert next(events) == ["id: 0"]
+        clock[0] = 20
+        assert next(events) == [": heartbeat"]
+        assert failed
+        monkeypatch.setattr(api, "_stream_batch", read)
+        expected = finish(engine)
+        assert parsed_event(next(events)) == (1, expected)
 
 
 def test_disconnect_stops_polling_and_returns_connection(engine, client, monkeypatch):
