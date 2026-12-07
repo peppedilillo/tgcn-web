@@ -22,6 +22,8 @@ from fastapi import Request
 from fastapi import Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.openapi.docs import get_redoc_html
+from fastapi.responses import HTMLResponse
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -29,6 +31,10 @@ from sqlalchemy import Engine
 from sqlalchemy import exc
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp
+from starlette.types import Receive
+from starlette.types import Scope
+from starlette.types import Send
 from tgcn import Output
 
 from . import samples
@@ -61,6 +67,26 @@ class Event(BaseModel):
 
     circularIds: list[int]
     """NASA IDs of the event's parsed circulars, oldest first."""
+
+
+class _HeadAsGet:
+    """Answer HEAD with the headers GET would send, and no body."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http" or scope["method"] != "HEAD":
+            return await self.app(scope, receive, send)
+
+        async def headers_only(message):
+            # End the response after the headers. The app then sees a
+            # disconnect, so even the stream stops right away.
+            if message["type"] == "http.response.start":
+                await send(message)
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+        await self.app({**scope, "method": "GET"}, receive, headers_only)
 
 
 def _stream_position(requested: str | None, highest: int) -> int:
@@ -115,6 +141,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     app = FastAPI(
         title="tgcn-web REST/SSE API",
+        version="v1",
         description=(
             "Download and stream machine-readable NASA GCN Circulars. "
             "Results are parsed automatically by large language models and may contain "
@@ -127,6 +154,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             "response, please slow down a little, wait a few seconds, and try again."
         ),
         lifespan=lifespan,
+        redoc_url=None,
     )
     # Public and read-only, so any website may call it from the browser.
     app.add_middleware(
@@ -138,6 +166,8 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     # Pages of JSON shrink a lot when compressed. Starlette leaves the stream alone.
     # Level 6 compresses about as well as the default 9 for much less CPU.
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
+    # Uptime monitors often check with HEAD.
+    app.add_middleware(_HeadAsGet)
 
     @app.get("/health", include_in_schema=False)
     def health() -> dict[str, str]:
@@ -145,6 +175,25 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         with app.state.engine.connect() as connection:
             connection.execute(text("SELECT 1"))
         return {"status": "ok"}
+
+    @app.get("/redoc", include_in_schema=False)
+    def redoc(request: Request) -> HTMLResponse:
+        """Serve ReDoc, hiding labels like "(Eventid)" that Pydantic adds."""
+        root_path = request.scope.get("root_path", "").rstrip("/")
+        page = get_redoc_html(openapi_url=root_path + app.openapi_url, title=f"{app.title} - ReDoc")
+        return HTMLResponse(page.body.decode().replace("<redoc ", "<redoc hide-schema-titles "))
+
+    def openapi() -> dict:
+        """Build the docs schema, minus the stream's 422.
+
+        FastAPI lists a 422 for every route with parameters, but the stream
+        checks its own and never returns one.
+        """
+        schema = FastAPI.openapi(app)
+        schema["paths"]["/v1/stream"]["get"]["responses"].pop("422", None)
+        return schema
+
+    app.openapi = openapi
 
     # Public routes live under a version prefix so they can change without breaking clients.
     v1 = APIRouter(prefix="/v1")
@@ -255,7 +304,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                     }
                 },
             },
-            400: {"description": "Stream position is not a whole number from 0 to the latest ID."},
+            400: {"description": "Stream position is not a whole number from 0 to the latest stream event ID."},
         },
     )
     def stream(
@@ -263,21 +312,21 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         last_event_id: str = Header(
             None,
             alias="Last-Event-ID",
-            description="Resume after this stream ID. Browsers send it automatically when they reconnect.",
+            description="Resume after this stream event ID. Browsers send it automatically when they reconnect.",
         ),
         after: str = Query(
             None,
-            description="Resume after this stream ID. Use `0` to replay the whole stream. "
+            description="Resume after this stream event ID. Use `0` to replay the whole stream. "
             "Ignored if `Last-Event-ID` is set.",
         ),
     ) -> StreamingResponse:
         """Receive new parsed circulars in real time.
 
-        Each event's `data` is a parsed circular. Its `id` is a position in the
-        stream, not a circular ID. A circular can arrive more than once, for example
-        after it is edited: keep the highest `info.circular_version` for each
-        `info.circularId`. While idle, a heartbeat comment is sent about every 20
-        seconds.
+        Each stream event's `data` is a parsed circular. Its `id` is a position
+        in the stream, not a circular ID. A circular can arrive more than once,
+        for example after it is edited: keep the highest `info.circular_version`
+        for each `info.circularId`. While idle, a heartbeat comment is sent
+        about every 20 seconds.
 
         New connections start at the end of the stream and receive an initial `id` to
         bookmark it. To resume, send your last `id` in `after` or the `Last-Event-ID`

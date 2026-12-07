@@ -29,6 +29,19 @@ def test_health(client):
     assert response.json() == {"status": "ok"}
 
 
+def test_head_works_like_get(client):
+    response = client.head("/v1/circulars")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+
+
+def test_head_on_stream_sends_headers_and_stops(client):
+    # The test client waits for the app to finish, so a running stream would hang here.
+    response = client.head("/v1/stream")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+
 def test_any_website_can_read_the_api(client):
     response = client.get("/v1/circulars", headers={"Origin": "https://example.org"})
     assert response.headers["access-control-allow-origin"] == "*"

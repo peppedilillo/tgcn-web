@@ -136,7 +136,7 @@ API=https://HOST/v1
 # New circulars in real time
 curl -N "$API/stream"
 
-# Resume after the last event ID you saw
+# Resume after your last stream event ID
 curl -N "$API/stream?after=42"
 """,
     },
