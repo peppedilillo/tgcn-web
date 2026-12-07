@@ -1,8 +1,9 @@
 """Request samples shown next to each API route in the ReDoc docs.
 
 ReDoc reads them from the `x-codeSamples` OpenAPI extension and shows one
-tab per sample in its right panel. That panel is narrow, so keep lines
-to 43 characters at most or they get cut off on a laptop screen.
+tab per sample in its right panel. That panel is narrow: Python lines up to
+43 characters fit on a laptop screen. curl samples keep full URLs on one
+line so they're easy to copy, even if they run past the edge.
 
 TODO: replace HOST with the public hostname once we have one.
 """
@@ -12,17 +13,18 @@ CIRCULARS = [
         "lang": "Shell",
         "label": "curl",
         "source": """\
-API=https://HOST/v1
+# Latest circular
+curl "https://HOST/v1/circulars?limit=1"
 
-# Latest circulars
-curl "$API/circulars"
+# Save the latest 1000 circulars
+curl -o latest.json "https://HOST/v1/circulars?limit=1000"
 
 # Circulars about one event
-curl -G "$API/circulars" \\
+curl -G "https://HOST/v1/circulars" \\
   --data-urlencode "eventId=GRB 260607A"
 
 # Older circulars
-curl "$API/circulars?before=43000"
+curl "https://HOST/v1/circulars?before=43000"
 """,
     },
     {
@@ -73,8 +75,7 @@ CIRCULAR = [
         "lang": "Shell",
         "label": "curl",
         "source": """\
-API=https://HOST/v1
-curl "$API/circulars/43284"
+curl "https://HOST/v1/circulars/43284"
 """,
     },
     {
@@ -99,13 +100,11 @@ EVENTS = [
         "lang": "Shell",
         "label": "curl",
         "source": """\
-API=https://HOST/v1
-
 # Latest events
-curl "$API/events"
+curl "https://HOST/v1/events"
 
 # Older events
-curl "$API/events?before=43000"
+curl "https://HOST/v1/events?before=43000"
 """,
     },
     {
@@ -131,13 +130,11 @@ STREAM = [
         "lang": "Shell",
         "label": "curl",
         "source": """\
-API=https://HOST/v1
-
 # New circulars in real time
-curl -N "$API/stream"
+curl -N "https://HOST/v1/stream"
 
 # Resume after your last stream event ID
-curl -N "$API/stream?after=42"
+curl -N "https://HOST/v1/stream?after=42"
 """,
     },
     {
