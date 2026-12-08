@@ -63,7 +63,7 @@ class Event(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     eventId: str
-    """GCN event ID, like `GRB 260607A`."""
+    """GCN event ID, like `GRB 261122B`."""
 
     circularIds: list[int]
     """NASA IDs of the event's parsed circulars, oldest first."""
@@ -158,6 +158,8 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         ),
         lifespan=lifespan,
         redoc_url=None,
+        # Swagger UI can't render ReDoc's x-codeSamples and dumps them as raw JSON.
+        swagger_ui_parameters={"showExtensions": False},
     )
     # Public and read-only, so any website may call it from the browser.
     app.add_middleware(
@@ -207,7 +209,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         before: int = Query(None, description="Return circulars with a NASA ID lower than this."),
         limit: int = Query(100, ge=1, le=1000, description="Return at most this many circulars."),
         event_id: str = Query(
-            None, alias="eventId", description="Return only circulars with this event ID.", examples=["GRB 260607A"]
+            None, alias="eventId", description="Return only circulars with this event ID.", examples=["GRB 261122B"]
         ),
     ) -> Response:
         """List parsed circulars, newest first, optionally filtering by an event ID.
@@ -247,7 +249,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         responses={404: {"description": "No parsed circular with this ID."}},
         openapi_extra={"x-codeSamples": samples.CIRCULAR},
     )
-    def circular(id: int = Path(description="NASA circular ID.", examples=[43284])) -> Response:
+    def circular(id: int = Path(description="NASA circular ID.", examples=[46336])) -> Response:
         """Get a parsed circular by its NASA ID.
 
         For edited circulars, returns a parsed circular for its latest version.

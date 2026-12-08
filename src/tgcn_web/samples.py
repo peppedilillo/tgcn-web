@@ -19,10 +19,10 @@ curl -o latest.json "https://tgcn.eu/v1/circulars?limit=1000"
 
 # Circulars about one event
 curl -G "https://tgcn.eu/v1/circulars" \\
-  --data-urlencode "eventId=GRB 260607A"
+  --data-urlencode "eventId=GRB 261122B"
 
 # Older circulars
-curl "https://tgcn.eu/v1/circulars?before=43000"
+curl "https://tgcn.eu/v1/circulars?before=46000"
 """,
     },
     {
@@ -36,7 +36,7 @@ from urllib.request import urlopen
 from tgcn import Output
 
 API = "https://tgcn.eu/v1"
-event = {"eventId": "GRB 260607A"}
+event = {"eventId": "GRB 261122B"}
 url = f"{API}/circulars?{urlencode(event)}"
 with urlopen(url) as response:
     for item in json.load(response):
@@ -73,7 +73,7 @@ CIRCULAR = [
         "lang": "Shell",
         "label": "curl",
         "source": """\
-curl "https://tgcn.eu/v1/circulars/43284"
+curl "https://tgcn.eu/v1/circulars/46336"
 """,
     },
     {
@@ -85,7 +85,7 @@ from urllib.request import urlopen
 from tgcn import Output
 
 API = "https://tgcn.eu/v1"
-url = f"{API}/circulars/43284"
+url = f"{API}/circulars/46336"
 with urlopen(url) as response:
     data = response.read()
 print(Output.from_json(data))
@@ -102,7 +102,7 @@ EVENTS = [
 curl "https://tgcn.eu/v1/events"
 
 # Older events
-curl "https://tgcn.eu/v1/events?before=43000"
+curl "https://tgcn.eu/v1/events?before=46000"
 """,
     },
     {
