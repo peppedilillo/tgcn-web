@@ -241,22 +241,22 @@ def renew(engine: Engine, job: Job, settings: QueueSettings) -> bool:
 
 
 def complete(engine: Engine, job: Job, tcircular: TypedCircular) -> bool:
-    """Save the output, publish its position, and mark the job done together.
+    """Save the typed circular, publish its position, and mark the job done together.
 
     Args:
         engine: Shared database connection pool.
-        job: The attempt that produced the output.
-        tcircular: Parser result for this job's circular and revision.
+        job: The attempt that produced the typed circular.
+        tcircular: Typed circular for this job's circular and revision.
 
     Returns:
         False if this attempt lost its claim. Otherwise, True.
 
     Raises:
-        ValueError: The output names a different circular or revision, or its
-            parse ID conflicts with an existing result.
+        ValueError: The typed circular names a different circular or revision,
+            or its parse ID conflicts with an existing result.
     """
     if (tcircular.info.circularId, tcircular.info.circular_version) != (job.revision.external_id, job.revision.version):
-        raise ValueError("parser output circular ID or version does not match the claimed revision")
+        raise ValueError("typed circular does not match the claimed revision's circular ID or version")
     payload = tcircular.to_json()
     with _transaction(engine) as connection:
         # Assign stream IDs in commit order. A sequence alone could let a
@@ -379,7 +379,7 @@ def run_worker(
 
     Args:
         engine: Connection pool owned and closed by the caller.
-        parse: Function that turns a circular into a parser result.
+        parse: Function that turns a circular into a typed circular.
         stop: Set this event to request shutdown without waiting for parsing.
         settings: Claim timing, retry delays, and attempt limit.
     """

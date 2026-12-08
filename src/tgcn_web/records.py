@@ -108,7 +108,7 @@ class RevisionConflict(ValueError):
 
 
 class ParseConflict(ValueError):
-    """A parse UUID is already in use for a different revision or output."""
+    """A parse UUID is already in use for a different revision or typed circular."""
 
 
 @dataclass(frozen=True)
@@ -177,7 +177,8 @@ def store_parse(connection: Connection, revision_id: int, tcircular: TypedCircul
     Args:
         connection: Active transaction using read committed isolation.
         revision_id: Database ID of the corresponding circular revision.
-        tcircular: Validated result containing its UUID and completion time.
+        tcircular: Validated typed circular containing its UUID and completion
+            time.
         raw: Original JSON text to save.
 
     Returns:
@@ -216,7 +217,7 @@ def store_parse(connection: Connection, revision_id: int, tcircular: TypedCircul
     # Formatting can differ, but JSON values must match. Decimal comparison
     # avoids rounding; wrapped numbers keep true distinct from the number 1.
     if stored["circular_id"] != revision_id or _json_value(stored["output"]) != _json_value(raw):
-        raise ParseConflict(f"parse_id {tcircular.info.id} already exists with a different revision or output")
+        raise ParseConflict(f"parse_id {tcircular.info.id} already exists with a different revision or typed circular")
     return stored["id"]
 
 

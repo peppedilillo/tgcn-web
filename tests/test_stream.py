@@ -48,7 +48,7 @@ def enqueue(engine, circular_id=121, version=1):
 
 
 def finish(engine, circular_id=121, version=1):
-    """Complete a real live job and return its full JSON output."""
+    """Complete a real live job and return its typed circular as JSON."""
     tcircular = model(circular_id, version)
     assert complete(engine, enqueue(engine, circular_id, version), tcircular)
     return json.loads(tcircular.to_json())

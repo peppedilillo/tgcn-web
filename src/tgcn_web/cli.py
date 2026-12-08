@@ -19,7 +19,7 @@ import click
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 def cli() -> None:
-    """Serve and ingest parsed NASA GCN Circulars."""
+    """Consume NASA GCN Circulars and serve typed circulars."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 

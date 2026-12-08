@@ -19,7 +19,7 @@ from tgcn_web.worker import complete
 from tgcn_web.worker import QueueSettings
 
 
-@pytest.mark.parametrize("mismatch", ["circularId", "circular_version", "short sources", "short outputs"])
+@pytest.mark.parametrize("mismatch", ["circularId", "circular_version", "short sources", "short tcirculars"])
 def test_failed_second_line_rolls_back(engine, files, mismatch):
     sources = [source(120), source()]
     tcirculars = [make_tcircular(120), make_tcircular()]

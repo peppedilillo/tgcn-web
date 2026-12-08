@@ -1,4 +1,4 @@
-"""Read saved parser results through HTTP lookups and a live event stream.
+"""Read saved typed circulars through HTTP lookups and a live event stream.
 
 Lookups select the newest revision first. If it has no result yet, an older
 revision's result is not used. The stream reads the separate ``stream_events``
@@ -58,7 +58,7 @@ _LOOKUP_PARSE = """
 
 
 class Event(BaseModel):
-    """An event with parsed circulars."""
+    """An event with typed circulars."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
 
@@ -66,7 +66,7 @@ class Event(BaseModel):
     """GCN event ID, like `GRB 261122B`."""
 
     circularIds: list[int]
-    """NASA IDs of the event's parsed circulars, oldest first."""
+    """NASA IDs of the event's circulars, oldest first."""
 
 
 class _HeadAsGet:
@@ -142,7 +142,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     app = FastAPI(
         title="tgcn-web REST/SSE API",
         version="v1",
-        # The license covers the parsed data. The code is MIT, see the repository.
+        # The license covers the typed circulars. The code is MIT, see the repository.
         license_info={"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
         contact={"name": "Giuseppe Dilillo", "email": "giuseppe.dilillo@inaf.it", "url": "https://tgcn.eu/"},
         description=(
@@ -161,7 +161,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             {
                 "name": "Circulars",
                 "description": (
-                    "A parsed circular is a NASA GCN Circular turned into data "
+                    "A typed circular is a NASA GCN Circular turned into data "
                     "your code can read. Its `claims` block describes each "
                     "subject the circular discusses, like a gamma-ray burst or "
                     "its optical counterpart. A "
@@ -175,15 +175,15 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                     "`info` block holds the circular's NASA ID, version and "
                     "event, along with details on how we parsed it.\n\n"
                     "In Python, the tgcn package loads each one as a "
-                    "`tgcn.parser.Output` object that you can "
-                    "[explore](https://peppedilillo.github.io/tgcn/output/)."
+                    "`tgcn.TypedCircular` object that you can "
+                    "[explore](https://peppedilillo.github.io/tgcn/typed-circulars/)."
                 ),
             },
             {
                 "name": "Events",
                 "description": (
                     "An event is the transient a circular reports on, like "
-                    "`GRB 261122B`. A parsed circular has at most one event, "
+                    "`GRB 261122B`. A typed circular has at most one event, "
                     "taken from the `eventId` field of the original and kept "
                     "in the `info.eventId` field."
                 ),
@@ -243,7 +243,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         operation_id="listCirculars",
         tags=["Circulars"],
         response_model=list[TypedCircular],
-        responses={200: {"description": "A list of parsed circulars."}},
+        responses={200: {"description": "A list of typed circulars."}},
         openapi_extra={"x-codeSamples": samples.CIRCULARS},
     )
     def circulars(
@@ -264,7 +264,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             examples=["GRB 261122B"],
         ),
     ) -> Response:
-        """List parsed circulars, newest first, optionally filtering by an event ID.
+        """List typed circulars, newest first, optionally filtering by an event ID.
 
         For edited circulars, returns their latest version. Returns `[]` when
         nothing matches. To read older circulars, pass the last item's
@@ -302,13 +302,13 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         tags=["Circulars"],
         response_model=TypedCircular,
         responses={
-            200: {"description": "The parsed circular."},
-            404: {"description": "No parsed circular with this ID."},
+            200: {"description": "The typed circular."},
+            404: {"description": "No typed circular with this ID."},
         },
         openapi_extra={"x-codeSamples": samples.CIRCULAR},
     )
     def circular(id: int = Path(description="NASA circular ID.", examples=[46336])) -> Response:
-        """Get a parsed circular by its NASA ID.
+        """Get a typed circular by its NASA ID.
 
         Returns the latest version if the circular has been edited, or HTTP 404
         if it doesn't exist or hasn't been parsed yet.
@@ -324,7 +324,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 {"id": id},
             ).scalar_one_or_none()
         if payload is None:
-            raise HTTPException(404, "Parsed circular not found")
+            raise HTTPException(404, "Typed circular not found")
         return Response(payload, media_type="application/json")
 
     @v1.get(
@@ -349,10 +349,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     ) -> list[Event]:
         """Events come newest first, ordered by their first circular.
 
-        Only events with parsed circulars are listed. To read older events, pass
+        Only events with typed circulars are listed. To read older events, pass
         the last item's `circularIds[0]` as `before`. A page shorter than
         `limit` is the last one. Use `/v1/circulars?eventId=...` to download an
-        event's parsed circulars.
+        event's typed circulars.
         """
         before_filter = "HAVING min(revision.external_id) < :before" if before is not None else ""
         with app.state.engine.connect() as connection:
@@ -407,9 +407,9 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             ),
         ),
     ) -> StreamingResponse:
-        """Receive new parsed circulars in real time.
+        """Receive new typed circulars in real time.
 
-        Each stream event's `data` is a parsed circular. Its `id` is a position
+        Each stream event's `data` is a typed circular. Its `id` is a position
         in the stream, not a circular or event ID. A circular can arrive more
         than once, for example after it is edited. While idle, a heartbeat
         comment is sent about every 20 seconds.

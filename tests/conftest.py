@@ -70,7 +70,7 @@ def source(circular_id=121, version=1, **fields):
 
 
 def make_tcircular(circular_id=121, version=1, *, completed=None):
-    """Make a valid output with zero claims and a fresh parse UUID."""
+    """Make a valid typed circular with zero claims and a fresh parse UUID."""
     return {
         "info": {
             "id": str(uuid4()),

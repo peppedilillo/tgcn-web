@@ -1,7 +1,7 @@
-"""Import already parsed circulars from two files, paired by line number.
+"""Import circulars and their typed circulars from two files, paired by line number.
 
 Each JSONL file contains one JSON object per line: source revisions in one,
-parser results in the other. The entire import succeeds or rolls back.
+typed circulars in the other. The entire import succeeds or rolls back.
 Matching stored data is reused; conflicting data is never overwritten.
 
 Imports create no jobs or stream events and leave existing jobs alone.
@@ -35,7 +35,7 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
     Args:
         engine: Connection pool for the application database.
         circulars: NASA circular revisions in JSONL format.
-        parsed: Parser outputs in the same order as the revisions.
+        parsed: Typed circulars in the same order as the revisions.
 
     Returns:
         The number of imported or reused pairs.
@@ -54,12 +54,12 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
                 payload = raw.removesuffix(b"\n").removesuffix(b"\r").decode("utf-8")
                 tcircular = TypedCircular.from_json(payload)
                 if tcircular.info.circularId != revision.external_id:
-                    raise ValueError("circularId does not match the paired output")
-                # Older outputs can omit the version. Match them to version 1
-                # and keep the original JSON as supplied.
+                    raise ValueError("info.circularId does not match the source circular ID")
+                # Older typed circulars can omit the version. Match them to
+                # version 1 and keep the original JSON as supplied.
                 version = tcircular.info.circular_version
                 if (1 if version is None else version) != revision.version:
-                    raise ValueError("version does not match the paired output's circular_version")
+                    raise ValueError("info.circular_version does not match the source revision version")
                 revision_id, _ = store_revision(connection, revision)
                 store_parse(connection, revision_id, tcircular, payload)
     except Exception as error:
@@ -71,11 +71,11 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
 @click.argument("circulars", type=click.Path(path_type=Path))
 @click.argument("parsed", type=click.Path(path_type=Path))
 def main(circulars: Path, parsed: Path) -> None:
-    """Import paired circular and output files in JSONL format.
+    """Import paired circular and typed circular files in JSONL format.
 
     Args:
         circulars: File containing one source revision per line.
-        parsed: File containing the corresponding result on each line.
+        parsed: File containing the corresponding typed circular on each line.
     """
     engine = database()
     try:
