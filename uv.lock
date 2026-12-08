@@ -1030,7 +1030,7 @@ wheels = [
 
 [[package]]
 name = "tgcn"
-version = "0.0.3"
+version = "0.0.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -1041,9 +1041,9 @@ dependencies = [
     { name = "pysbd" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/2d/319a8fb8527bcf8ec3418d218730cf2cbe4eab57229ccbaec50fa7e1ccf7/tgcn-0.0.3.tar.gz", hash = "sha256:8769e88414af912cb4ff8c75991dc62bf60430c8fad6872167ea5a50607b8467", size = 345721, upload-time = "2026-12-07T18:29:53.043Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/f6/f2627a6bc44e7591161b28b5c79dca39229eaf2dbfadabae18fe1a4c8bb2/tgcn-0.0.4.tar.gz", hash = "sha256:ee6d7d18f62692effe87406ea096662ef41031512030aafad571166879bebc25", size = 364284, upload-time = "2026-12-08T22:29:28.359Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e3/5e/c34f0550f2f60c69556eeffdc426a0bf003e37d2b01ece3684c94a94ac7b/tgcn-0.0.3-py3-none-any.whl", hash = "sha256:1cdf206b7f5147bf54573a4f48a9981cd80883c2f9381a7258d0e2480f35ec2a", size = 81095, upload-time = "2026-12-07T18:29:51.613Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/36/03b506a02e1927886f1e9906e16d0c4155d0718ba39b9d3be91527d2377e/tgcn-0.0.4-py3-none-any.whl", hash = "sha256:93dcf8550205e80b60b2c299cd53c309da02665b4e554ab8e7e98c8a4b1835f3", size = 81231, upload-time = "2026-12-08T22:29:26.568Z" },
 ]
 
 [[package]]
@@ -1081,7 +1081,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "sqlalchemy", specifier = ">=2.0" },
-    { name = "tgcn", specifier = ">=0.0.3" },
+    { name = "tgcn", specifier = ">=0.0.4" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
 

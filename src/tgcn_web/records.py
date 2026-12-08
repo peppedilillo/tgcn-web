@@ -21,7 +21,7 @@ from pydantic import Field
 from sqlalchemy import Connection
 from sqlalchemy import text
 from tgcn import Circular
-from tgcn import Output
+from tgcn import TypedCircular
 
 logger = logging.getLogger(__name__)
 
@@ -171,13 +171,13 @@ def store_revision(connection: Connection, revision: Revision) -> tuple[int, boo
     return stored["id"], False
 
 
-def store_parse(connection: Connection, revision_id: int, output: Output, raw: str) -> int:
+def store_parse(connection: Connection, revision_id: int, tcircular: TypedCircular, raw: str) -> int:
     """Store the original JSON or verify that an existing parse matches.
 
     Args:
         connection: Active transaction using read committed isolation.
         revision_id: Database ID of the corresponding circular revision.
-        output: Validated result containing its UUID and completion time.
+        tcircular: Validated result containing its UUID and completion time.
         raw: Original JSON text to save.
 
     Returns:
@@ -188,8 +188,8 @@ def store_parse(connection: Connection, revision_id: int, output: Output, raw: s
     """
     values = {
         "circular_id": revision_id,
-        "parse_id": output.info.id,
-        "completed_at": output.info.completed_at,
+        "parse_id": tcircular.info.id,
+        "completed_at": tcircular.info.completed_at,
         "output": raw,
     }
     inserted = connection.execute(
@@ -216,7 +216,7 @@ def store_parse(connection: Connection, revision_id: int, output: Output, raw: s
     # Formatting can differ, but JSON values must match. Decimal comparison
     # avoids rounding; wrapped numbers keep true distinct from the number 1.
     if stored["circular_id"] != revision_id or _json_value(stored["output"]) != _json_value(raw):
-        raise ParseConflict(f"parse_id {output.info.id} already exists with a different revision or output")
+        raise ParseConflict(f"parse_id {tcircular.info.id} already exists with a different revision or output")
     return stored["id"]
 
 

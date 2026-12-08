@@ -15,7 +15,7 @@ from confluent_kafka import Producer
 from confluent_kafka import TopicPartition
 from confluent_kafka.admin import AdminClient
 from confluent_kafka.admin import NewTopic
-from conftest import output
+from conftest import make_tcircular
 from conftest import rows
 from conftest import source
 import pytest
@@ -256,7 +256,7 @@ def test_rejection_write_retries_and_replays_after_commit_gap(engine, kafka, cap
 
 
 def test_repeat_delivery_and_backfilled_revision_do_not_enqueue(engine, kafka, caplog, files):
-    backfill.insert(engine, *files([source(122)], [output(122)]))
+    backfill.insert(engine, *files([source(122)], [make_tcircular(122)]))
     initialize(kafka)
     with listening(engine, kafka, caplog):
         publish(kafka, source(), source(), source(122))

@@ -29,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DataError
 from sqlalchemy.exc import DBAPIError
 from tgcn import Circular
-from tgcn import Output
+from tgcn import TypedCircular
 from tgcn.llm import ModelOutputError
 
 from .db import temporary_database_error
@@ -240,13 +240,13 @@ def renew(engine: Engine, job: Job, settings: QueueSettings) -> bool:
     return True
 
 
-def complete(engine: Engine, job: Job, output: Output) -> bool:
+def complete(engine: Engine, job: Job, tcircular: TypedCircular) -> bool:
     """Save the output, publish its position, and mark the job done together.
 
     Args:
         engine: Shared database connection pool.
         job: The attempt that produced the output.
-        output: Parser result for this job's circular and revision.
+        tcircular: Parser result for this job's circular and revision.
 
     Returns:
         False if this attempt lost its claim. Otherwise, True.
@@ -255,9 +255,9 @@ def complete(engine: Engine, job: Job, output: Output) -> bool:
         ValueError: The output names a different circular or revision, or its
             parse ID conflicts with an existing result.
     """
-    if (output.info.circularId, output.info.circular_version) != (job.revision.external_id, job.revision.version):
+    if (tcircular.info.circularId, tcircular.info.circular_version) != (job.revision.external_id, job.revision.version):
         raise ValueError("parser output circular ID or version does not match the claimed revision")
-    payload = output.to_json()
+    payload = tcircular.to_json()
     with _transaction(engine) as connection:
         # Assign stream IDs in commit order. A sequence alone could let a
         # later ID commit first, causing clients to skip the earlier event.
@@ -265,7 +265,7 @@ def complete(engine: Engine, job: Job, output: Output) -> bool:
         # The claim can expire while waiting for the publication lock.
         if not _lock_current(connection, job):
             return False
-        parsed_row_id = store_parse(connection, job.circular_id, output, payload)
+        parsed_row_id = store_parse(connection, job.circular_id, tcircular, payload)
         connection.execute(
             text("""
             INSERT INTO stream_events (id, parse_id)
@@ -325,13 +325,15 @@ def _keep_claim(engine: Engine, job: Job, settings: QueueSettings, stop: Event) 
                 return False
 
 
-def _save_outcome(engine: Engine, job: Job, result: Future[Output], settings: QueueSettings, stop: Event) -> None:
+def _save_outcome(
+    engine: Engine, job: Job, result: Future[TypedCircular], settings: QueueSettings, stop: Event
+) -> None:
     """Retry the database write without running the parser again."""
     try:
-        output = result.result()
+        tcircular = result.result()
         parse_error = None
     except Exception as error:
-        output = None
+        tcircular = None
         parse_error = error
     while True:
         try:
@@ -339,7 +341,7 @@ def _save_outcome(engine: Engine, job: Job, result: Future[Output], settings: Qu
                 saved = fail(engine, job, parse_error, settings)
             else:
                 try:
-                    saved = complete(engine, job, output)
+                    saved = complete(engine, job, tcircular)
                 except (ValueError, DataError) as error:
                     # A result we cannot store is a job failure, not a reason
                     # to keep retrying the same database write.
@@ -359,7 +361,7 @@ def _save_outcome(engine: Engine, job: Job, result: Future[Output], settings: Qu
                 return
 
 
-def _parse_revision(parse: Callable[[Circular], Output], revision: Revision) -> Output:
+def _parse_revision(parse: Callable[[Circular], TypedCircular], revision: Revision) -> TypedCircular:
     """Check that the publication date is usable before calling the parser."""
     circular = revision.to_circular()
     _ = circular.date  # The parser needs the publication year to resolve dates.
@@ -367,7 +369,7 @@ def _parse_revision(parse: Callable[[Circular], Output], revision: Revision) -> 
 
 
 def run_worker(
-    engine: Engine, parse: Callable[[Circular], Output], stop: Event, settings: QueueSettings = QueueSettings()
+    engine: Engine, parse: Callable[[Circular], TypedCircular], stop: Event, settings: QueueSettings = QueueSettings()
 ) -> None:
     """Process jobs one at a time while renewing their claims.
 
@@ -395,7 +397,7 @@ def run_worker(
             stop.wait(settings.poll_seconds)
             continue
 
-        result: Future[Output] = Future()
+        result: Future[TypedCircular] = Future()
         # Parsing has no database access. A stuck call must not prevent exit.
         Thread(target=_run_parse, args=(parse, job.revision, result), daemon=True, name="parser").start()
         heartbeat_at = monotonic() + settings.heartbeat_seconds
@@ -410,7 +412,7 @@ def run_worker(
         _save_outcome(engine, job, result, settings, stop)
 
 
-def _run_parse(parse: Callable[[Circular], Output], revision: Revision, result: Future[Output]) -> None:
+def _run_parse(parse: Callable[[Circular], TypedCircular], revision: Revision, result: Future[TypedCircular]) -> None:
     """Deliver a parser outcome without letting its thread own database state."""
     try:
         result.set_result(_parse_revision(parse, revision))

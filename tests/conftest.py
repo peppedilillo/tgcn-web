@@ -2,7 +2,7 @@
 
 Tests use real PostgreSQL through TEST_DATABASE_URL. Each test gets a fresh
 schema with the actual migrations applied; cleanup drops only that schema.
-The source/output helpers describe the two sides of an imported pair.
+The source/make_tcircular helpers describe the two sides of an imported pair.
 Worker tests use model() to return valid results without calling an LLM.
 """
 
@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy import text
-from tgcn import Output
+from tgcn import TypedCircular
 
 from tgcn_web.db import migrate
 
@@ -46,11 +46,11 @@ def engine():
 def files(tmp_path):
     """Provide a writer for paired source and result JSONL files."""
 
-    def write(sources, outputs):
+    def write(sources, tcirculars):
         """Write supplied objects in order, preserving mismatched pair counts."""
         circulars, parsed = tmp_path / "circulars.jsonl", tmp_path / "parsed.jsonl"
         circulars.write_text("".join(json.dumps(source) + "\n" for source in sources))
-        parsed.write_text("".join(json.dumps(output) + "\n" for output in outputs))
+        parsed.write_text("".join(json.dumps(tcircular) + "\n" for tcircular in tcirculars))
         return circulars, parsed
 
     return write
@@ -69,7 +69,7 @@ def source(circular_id=121, version=1, **fields):
     } | fields
 
 
-def output(circular_id=121, version=1, *, completed=None):
+def make_tcircular(circular_id=121, version=1, *, completed=None):
     """Make a valid output with zero claims and a fresh parse UUID."""
     return {
         "info": {
@@ -87,7 +87,7 @@ def output(circular_id=121, version=1, *, completed=None):
 
 def model(*args, **kwargs):
     """Create the validated model returned by the parser."""
-    return Output.model_validate(output(*args, **kwargs))
+    return TypedCircular.model_validate(make_tcircular(*args, **kwargs))
 
 
 def rows(engine, table):

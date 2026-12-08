@@ -33,14 +33,14 @@ curl "https://tgcn.eu/v1/circulars?before=46000"
 import json
 from urllib.parse import urlencode
 from urllib.request import urlopen
-from tgcn import Output
+from tgcn import TypedCircular
 
 API = "https://tgcn.eu/v1"
 event = {"eventId": "GRB 261122B"}
 url = f"{API}/circulars?{urlencode(event)}"
 with urlopen(url) as response:
     for item in json.load(response):
-        print(Output.model_validate(item))
+        print(TypedCircular(**item))
 """,
     },
     {
@@ -50,7 +50,7 @@ with urlopen(url) as response:
 # Download all circulars
 import json
 from urllib.request import urlopen
-from tgcn import Output
+from tgcn import TypedCircular
 
 API = "https://tgcn.eu/v1"
 query = "limit=1000"
@@ -59,7 +59,7 @@ while True:
     with urlopen(url) as response:
         page = json.load(response)
     for item in page:
-        print(Output.model_validate(item))
+        print(TypedCircular(**item))
     if len(page) < 1000:
         break
     last = page[-1]["info"]["circularId"]
@@ -82,13 +82,13 @@ curl "https://tgcn.eu/v1/circulars/46336"
         "source": """\
 # Download a circular by its ID
 from urllib.request import urlopen
-from tgcn import Output
+from tgcn import TypedCircular
 
 API = "https://tgcn.eu/v1"
 url = f"{API}/circulars/46336"
 with urlopen(url) as response:
     data = response.read()
-print(Output.from_json(data))
+print(TypedCircular.from_json(data))
 """,
     },
 ]
@@ -142,7 +142,7 @@ curl -N "https://tgcn.eu/v1/stream?after=42"
 # Stream circulars, resuming after drops
 import time
 import httpx2
-from tgcn import Output
+from tgcn import TypedCircular
 
 URL = "https://tgcn.eu/v1/stream"
 client = httpx2.Client(timeout=60)
@@ -150,8 +150,8 @@ pos = {}  # becomes {"after": last ID}
 
 
 def messages():
-    with client.sse(URL, params=pos) as es:
-        for event in es:
+    with client.sse(URL, params=pos) as events:
+        for event in events:
             pos["after"] = event.id
             if event.data:
                 yield event.data
@@ -160,7 +160,7 @@ def messages():
 while True:
     try:
         for data in messages():
-            print(Output.from_json(data))
+            print(TypedCircular.from_json(data))
     except httpx2.HTTPError:
         time.sleep(10)  # then resume
 """,

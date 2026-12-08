@@ -14,7 +14,7 @@ from pathlib import Path
 
 import click
 from sqlalchemy.engine import Engine
-from tgcn import Output
+from tgcn import TypedCircular
 
 from .db import database
 from .records import Revision
@@ -45,23 +45,23 @@ def insert(engine: Engine, circulars: Path, parsed: Path) -> int:
     """
     line = 0
     try:
-        with circulars.open("rb") as sources, parsed.open("rb") as outputs, engine.begin() as connection:
-            for line, (source, raw) in enumerate(zip_longest(sources, outputs), start=1):
+        with circulars.open("rb") as sources, parsed.open("rb") as tcirculars, engine.begin() as connection:
+            for line, (source, raw) in enumerate(zip_longest(sources, tcirculars), start=1):
                 if source is None or raw is None:
                     shorter = circulars if source is None else parsed
                     raise ValueError(f"{shorter} ended before its paired file")
                 revision = Revision.from_json(source)
                 payload = raw.removesuffix(b"\n").removesuffix(b"\r").decode("utf-8")
-                output = Output.from_json(payload)
-                if output.info.circularId != revision.external_id:
+                tcircular = TypedCircular.from_json(payload)
+                if tcircular.info.circularId != revision.external_id:
                     raise ValueError("circularId does not match the paired output")
                 # Older outputs can omit the version. Match them to version 1
                 # and keep the original JSON as supplied.
-                version = output.info.circular_version
+                version = tcircular.info.circular_version
                 if (1 if version is None else version) != revision.version:
                     raise ValueError("version does not match the paired output's circular_version")
                 revision_id, _ = store_revision(connection, revision)
-                store_parse(connection, revision_id, output, payload)
+                store_parse(connection, revision_id, tcircular, payload)
     except Exception as error:
         raise ImportFailure(f"line {max(1, line)}: {error}") from error
     return line

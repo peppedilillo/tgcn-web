@@ -154,7 +154,7 @@ def test_worker_handles_save_interruption(engine, monkeypatch, after_failure):
 
     # Interrupt only the first save. The parser result must be reused if
     # saving retries, or discarded if shutdown or a lost claim prevents it.
-    def save(engine, job, output):
+    def save(engine, job, tcircular):
         attempts.append(job.attempts)
         if len(attempts) == 1:
             if after_failure == "stop":
@@ -163,7 +163,7 @@ def test_worker_handles_save_interruption(engine, monkeypatch, after_failure):
                 with engine.begin() as connection:
                     connection.execute(text("UPDATE jobs SET claim_expires_at = clock_timestamp()"))
             raise DBAPIError(None, None, OperationalError())
-        return complete(engine, job, output)
+        return complete(engine, job, tcircular)
 
     monkeypatch.setattr(worker, "complete", save)
     settings = QueueSettings(poll_seconds=0.01)

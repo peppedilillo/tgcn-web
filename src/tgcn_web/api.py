@@ -35,7 +35,7 @@ from starlette.types import ASGIApp
 from starlette.types import Receive
 from starlette.types import Scope
 from starlette.types import Send
-from tgcn import Output
+from tgcn import TypedCircular
 
 from . import samples
 from .db import database
@@ -242,7 +242,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         summary="List circulars",
         operation_id="listCirculars",
         tags=["Circulars"],
-        response_model=list[Output],
+        response_model=list[TypedCircular],
         responses={200: {"description": "A list of parsed circulars."}},
         openapi_extra={"x-codeSamples": samples.CIRCULARS},
     )
@@ -278,7 +278,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         before_filter = "AND revision.external_id < :before" if before is not None else ""
         event_filter = "AND revision.event_id = :event_id" if event_id is not None else ""
         with app.state.engine.connect() as connection:
-            outputs = (
+            tcirculars = (
                 connection.execute(
                     text(f"""
                     SELECT latest_parse.output
@@ -293,14 +293,14 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 .scalars()
                 .all()
             )
-        return Response("[" + ", ".join(outputs) + "]", media_type="application/json")
+        return Response("[" + ", ".join(tcirculars) + "]", media_type="application/json")
 
     @v1.get(
         "/circulars/{id}",
         summary="Get a circular",
         operation_id="getCircular",
         tags=["Circulars"],
-        response_model=Output,
+        response_model=TypedCircular,
         responses={
             200: {"description": "The parsed circular."},
             404: {"description": "No parsed circular with this ID."},
