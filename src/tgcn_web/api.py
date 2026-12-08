@@ -159,7 +159,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         # ReDoc shows these below each section heading.
         openapi_tags=[
             {
-                "name": "Circulars",
+                "name": "Typed Circulars",
                 "description": (
                     "A typed circular is a NASA GCN Circular turned into data "
                     "your code can read. Its `claims` block describes each "
@@ -239,9 +239,9 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     # Optional parameters skip `| None` here and below, which the docs would show as "or null".
     @v1.get(
         "/circulars",
-        summary="List circulars",
+        summary="List typed circulars",
         operation_id="listCirculars",
-        tags=["Circulars"],
+        tags=["Typed Circulars"],
         response_model=list[TypedCircular],
         responses={200: {"description": "A list of typed circulars."}},
         openapi_extra={"x-codeSamples": samples.CIRCULARS},
@@ -297,9 +297,9 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @v1.get(
         "/circulars/{id}",
-        summary="Get a circular",
+        summary="Get a typed circular",
         operation_id="getCircular",
-        tags=["Circulars"],
+        tags=["Typed Circulars"],
         response_model=TypedCircular,
         responses={
             200: {"description": "The typed circular."},
@@ -375,9 +375,9 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @v1.get(
         "/stream",
-        summary="Stream circulars",
+        summary="Stream typed circulars",
         operation_id="streamCirculars",
-        tags=["Circulars"],
+        tags=["Typed Circulars"],
         response_class=StreamingResponse,
         openapi_extra={"x-codeSamples": samples.STREAM},
         responses={
