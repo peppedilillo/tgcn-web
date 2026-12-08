@@ -239,7 +239,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     # Optional parameters skip `| None` here and below, which the docs would show as "or null".
     @v1.get(
         "/circulars",
-        summary="List typed circulars",
+        summary="List circulars",
         operation_id="listCirculars",
         tags=["Typed Circulars"],
         response_model=list[TypedCircular],
@@ -297,7 +297,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @v1.get(
         "/circulars/{id}",
-        summary="Get a typed circular",
+        summary="Get a circular",
         operation_id="getCircular",
         tags=["Typed Circulars"],
         response_model=TypedCircular,
@@ -375,7 +375,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @v1.get(
         "/stream",
-        summary="Stream typed circulars",
+        summary="Stream circulars",
         operation_id="streamCirculars",
         tags=["Typed Circulars"],
         response_class=StreamingResponse,
