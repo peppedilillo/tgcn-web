@@ -146,16 +146,49 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         license_info={"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
         contact={"name": "Giuseppe Dilillo", "email": "giuseppe.dilillo@inaf.it", "url": "https://tgcn.eu/"},
         description=(
-            "Download and stream machine-readable NASA GCN Circulars. "
-            "Results are parsed automatically by large language models and may contain "
-            "errors. The original GCN Circular is the authoritative source: check it "
-            "at [gcn.nasa.gov/circulars](https://gcn.nasa.gov/circulars).\n\n"
-            "For more info on parsed circular, check the "
-            "[`tgcn` package documentation](https://peppedilillo.github.io/tgcn/).\n\n"
-            "This is a free service shared by many people. To keep it fast for everyone, "
-            "we limit how many requests each IP address can make. If you get an HTTP 429 "
-            "response, please slow down a little, wait a few seconds, and try again."
+            "Download and stream machine-readable NASA GCN Circulars parsed "
+            "with [tgcn](https://github.com/peppedilillo/tgcn). Results are "
+            "extracted automatically by large language models and may contain "
+            "errors. The original GCN Circular is the authoritative source: "
+            "check it at "
+            "[gcn.nasa.gov/circulars](https://gcn.nasa.gov/circulars).\n\n"
+            "To keep this service fast for everyone, we limit how many "
+            "requests each IP address can make. If you get an HTTP 429 "
+            "response, please wait a few seconds and try again."
         ),
+        # ReDoc shows these below each section heading.
+        openapi_tags=[
+            {
+                "name": "Circulars",
+                "description": (
+                    "A parsed circular is a NASA GCN Circular turned into data "
+                    "your code can read. Its `claims` block describes each "
+                    "subject the circular discusses, like a gamma-ray burst or "
+                    "its optical counterpart. A "
+                    "[claim](https://peppedilillo.github.io/tgcn/claims/) says "
+                    "what the subject is, how it relates to the others, and "
+                    "what was "
+                    "[measured](https://peppedilillo.github.io/tgcn/quantities/), "
+                    "such as its position, brightness or redshift. Every "
+                    "measurement points back to the exact text it came from, "
+                    "so you can always check it against the original. The "
+                    "`info` block holds the circular's NASA ID, version and "
+                    "event, along with details on how we parsed it.\n\n"
+                    "In Python, the tgcn package loads each one as a "
+                    "`tgcn.parser.Output` object that you can "
+                    "[explore](https://peppedilillo.github.io/tgcn/output/)."
+                ),
+            },
+            {
+                "name": "Events",
+                "description": (
+                    "An event is the transient a circular reports on, like "
+                    "`GRB 261122B`. A parsed circular has at most one event, "
+                    "taken from the `eventId` field of the original and kept "
+                    "in the `info.eventId` field."
+                ),
+            },
+        ],
         lifespan=lifespan,
         redoc_url=None,
         # Swagger UI can't render ReDoc's x-codeSamples and dumps them as raw JSON.
@@ -204,19 +237,27 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     v1 = APIRouter(prefix="/v1")
 
     # Optional parameters skip `| None` here and below, which the docs would show as "or null".
-    @v1.get("/circulars", response_model=list[Output], openapi_extra={"x-codeSamples": samples.CIRCULARS})
+    @v1.get(
+        "/circulars",
+        summary="List circulars",
+        operation_id="listCirculars",
+        tags=["Circulars"],
+        response_model=list[Output],
+        responses={200: {"description": "A list of parsed circulars."}},
+        openapi_extra={"x-codeSamples": samples.CIRCULARS},
+    )
     def circulars(
-        before: int = Query(None, description="Return circulars with a NASA ID lower than this."),
-        limit: int = Query(100, ge=1, le=1000, description="Return at most this many circulars."),
+        before: int = Query(None, description="Return circulars with a NASA ID lower than this.",),
+        limit: int = Query(100, ge=1, le=1000, description="Return at most this many circulars.",),
         event_id: str = Query(
-            None, alias="eventId", description="Return only circulars with this event ID.", examples=["GRB 261122B"]
+            None, alias="eventId", description="Return only circulars with this event ID.", examples=["GRB 261122B"],
         ),
     ) -> Response:
         """List parsed circulars, newest first, optionally filtering by an event ID.
 
-        For edited circulars, returns a parsed circular for its latest version.
-        Returns `[]` when nothing matches. To read older circulars, pass the last
-        item's `info.circularId` as `before`. A page shorter than `limit` is the last
+        For edited circulars, returns their latest version. Returns `[]` when
+        nothing matches. To read older circulars, pass the last item's
+        `info.circularId` as `before`. A page shorter than `limit` is the last
         one.
         """
         # PostgreSQL cannot store NUL, so this value cannot match an event.
@@ -245,15 +286,21 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @v1.get(
         "/circulars/{id}",
+        summary="Get a circular",
+        operation_id="getCircular",
+        tags=["Circulars"],
         response_model=Output,
-        responses={404: {"description": "No parsed circular with this ID."}},
+        responses={
+            200: {"description": "The parsed circular."},
+            404: {"description": "No parsed circular with this ID."},
+        },
         openapi_extra={"x-codeSamples": samples.CIRCULAR},
     )
     def circular(id: int = Path(description="NASA circular ID.", examples=[46336])) -> Response:
         """Get a parsed circular by its NASA ID.
 
-        For edited circulars, returns a parsed circular for its latest version.
-        Returns HTTP 404 if there is none.
+        Returns the latest version if the circular has been edited, or HTTP 404
+        if it doesn't exist or hasn't been parsed yet.
         """
         with app.state.engine.connect() as connection:
             payload = connection.execute(
@@ -269,24 +316,24 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             raise HTTPException(404, "Parsed circular not found")
         return Response(payload, media_type="application/json")
 
-    @v1.get("/events", openapi_extra={"x-codeSamples": samples.EVENTS})
+    @v1.get(
+        "/events",
+        summary="List events",
+        operation_id="listEvents",
+        tags=["Events"],
+        responses={200: {"description": "Events, newest first."}},
+        openapi_extra={"x-codeSamples": samples.EVENTS},
+    )
     def events(
-        before: int = Query(
-            None,
-            description="Return events whose first circular has a NASA ID lower than this.",
-        ),
-        limit: int = Query(
-            100,
-            ge=1,
-            le=1000,
-            description="Return at most this many events.",
-        ),
+        before: int = Query(None, description="Return events whose first circular has a NASA ID lower than this.",),
+        limit: int = Query(100, ge=1, le=1000, description="Return at most this many events.",),
     ) -> list[Event]:
-        """List events with parsed circulars, newest first.
+        """Events come newest first, ordered by their first circular.
 
-        Events are ordered by their first circular. To read older events, pass the
-        last item's `circularIds[0]` as `before`. A page shorter than `limit` is the
-        last one. Use `/v1/circulars?eventId=...` to download an event's circulars.
+        Only events with parsed circulars are listed. To read older events, pass
+        the last item's `circularIds[0]` as `before`. A page shorter than
+        `limit` is the last one. Use `/v1/circulars?eventId=...` to download an
+        event's parsed circulars.
         """
         before_filter = "HAVING min(revision.external_id) < :before" if before is not None else ""
         with app.state.engine.connect() as connection:
@@ -309,6 +356,9 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @v1.get(
         "/stream",
+        summary="Stream circulars",
+        operation_id="streamCirculars",
+        tags=["Circulars"],
         response_class=StreamingResponse,
         openapi_extra={"x-codeSamples": samples.STREAM},
         responses={
@@ -332,26 +382,29 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         ),
         after: str = Query(
             None,
-            description="Resume after this stream event ID. Use `0` to replay the whole stream. "
-            "Ignored if `Last-Event-ID` is set.",
+            description=(
+                "Resume after this stream event ID. Use `0` to replay the "
+                "whole stream. Ignored if `Last-Event-ID` is set."
+            ),
         ),
     ) -> StreamingResponse:
         """Receive new parsed circulars in real time.
 
         Each stream event's `data` is a parsed circular. Its `id` is a position
-        in the stream, not a circular ID. A circular can arrive more than once,
-        for example after it is edited: keep the highest `info.circular_version`
-        for each `info.circularId`. While idle, a heartbeat comment is sent
-        about every 20 seconds.
+        in the stream, not a circular or event ID. A circular can arrive more
+        than once, for example after it is edited. While idle, a heartbeat
+        comment is sent about every 20 seconds.
 
-        New connections start at the end of the stream and receive an initial `id` to
-        bookmark it. To resume, send your last `id` in `after` or the `Last-Event-ID`
-        header. The stream only holds circulars parsed since the service went live.
-        For older circulars, use the `/v1/circulars` routes.
+        New connections start at the end of the stream and receive an initial
+        `id` to bookmark it. To resume, send your last `id` in `after` or the
+        `Last-Event-ID` header. The stream only holds circulars parsed since the
+        service went live. For older circulars, use the `/v1/circulars`
+        endpoint.
 
         For users keeping the stream open for long: we do our best to keep
         connections up, but they can drop, for example when we deploy. Monitor
-        heartbeats, and reconnect with your last `id` to pick up where you left off.
+        heartbeats, and reconnect with your last `id` to pick up where you left
+        off.
         """
         with app.state.engine.connect() as connection:
             highest = connection.execute(text("SELECT COALESCE(MAX(id), 0) FROM stream_events")).scalar_one()

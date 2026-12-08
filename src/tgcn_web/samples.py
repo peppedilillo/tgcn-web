@@ -109,7 +109,7 @@ curl "https://tgcn.eu/v1/events?before=46000"
         "lang": "Python",
         "label": "Python",
         "source": """\
-# Latest events and their circulars IDs
+# Latest events and their circular IDs
 import json
 from urllib.request import urlopen
 
