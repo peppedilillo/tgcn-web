@@ -16,7 +16,8 @@ body {
     position: absolute;
     top: 30pt;
     left: 50.25pt;
-    width: 480pt;
+    right: 50.25pt;
+    max-width: 480pt;
     border: 0px;
     font-family: "Barlow", sans-serif;
     font-size: 12pt;
@@ -26,4 +27,13 @@ body {
 
 h2, h3, strong {
     font-weight: 600;
+}
+
+/* On small screens, trade the wide margins for room to read. */
+@media (max-width: 480pt) {
+    body {
+        top: 12pt;
+        left: 12pt;
+        right: 12pt;
+    }
 }
