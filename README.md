@@ -2,6 +2,10 @@
 
 Read NASA GCN Circulars from Kafka, parse them, and serve them over HTTP.
 
+For more info on `tgcn` check our 
+[core package](https://github.com/peppedilillo/tgcn/) and 
+[homepage](https://tgcn.eu).
+
 ### LLM usage disclosure
 
 I built most of this codebase using Sol 6.2 and Opus 5.5, working off my own 
