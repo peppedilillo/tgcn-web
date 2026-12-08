@@ -247,10 +247,21 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         openapi_extra={"x-codeSamples": samples.CIRCULARS},
     )
     def circulars(
-        before: int = Query(None, description="Return circulars with a NASA ID lower than this.",),
-        limit: int = Query(100, ge=1, le=1000, description="Return at most this many circulars.",),
+        before: int = Query(
+            None,
+            description="Return circulars with a NASA ID lower than this.",
+        ),
+        limit: int = Query(
+            100,
+            ge=1,
+            le=1000,
+            description="Return at most this many circulars.",
+        ),
         event_id: str = Query(
-            None, alias="eventId", description="Return only circulars with this event ID.", examples=["GRB 261122B"],
+            None,
+            alias="eventId",
+            description="Return only circulars with this event ID.",
+            examples=["GRB 261122B"],
         ),
     ) -> Response:
         """List parsed circulars, newest first, optionally filtering by an event ID.
@@ -325,8 +336,16 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         openapi_extra={"x-codeSamples": samples.EVENTS},
     )
     def events(
-        before: int = Query(None, description="Return events whose first circular has a NASA ID lower than this.",),
-        limit: int = Query(100, ge=1, le=1000, description="Return at most this many events.",),
+        before: int = Query(
+            None,
+            description="Return events whose first circular has a NASA ID lower than this.",
+        ),
+        limit: int = Query(
+            100,
+            ge=1,
+            le=1000,
+            description="Return at most this many events.",
+        ),
     ) -> list[Event]:
         """Events come newest first, ordered by their first circular.
 
