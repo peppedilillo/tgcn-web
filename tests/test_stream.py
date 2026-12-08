@@ -49,9 +49,9 @@ def enqueue(engine, circular_id=121, version=1):
 
 def finish(engine, circular_id=121, version=1):
     """Complete a real live job and return its full JSON output."""
-    parsed = model(circular_id, version)
-    assert complete(engine, enqueue(engine, circular_id, version), parsed)
-    return json.loads(parsed.to_json())
+    tcircular = model(circular_id, version)
+    assert complete(engine, enqueue(engine, circular_id, version), tcircular)
+    return json.loads(tcircular.to_json())
 
 
 def blocks(response):
@@ -208,11 +208,11 @@ def test_claim_expiring_while_completion_waits_cannot_publish(engine):
 
 def test_live_completion_reuses_parse_imported_after_claim(engine, files):
     job = enqueue(engine, version=2)
-    parsed = model(version=2)
-    backfill.insert(engine, *files([source(version=2)], [json.loads(parsed.to_json())]))
+    tcircular = model(version=2)
+    backfill.insert(engine, *files([source(version=2)], [json.loads(tcircular.to_json())]))
     (imported,) = rows(engine, "parsed")
     assert not rows(engine, "stream_events")
-    assert complete(engine, job, parsed)
+    assert complete(engine, job, tcircular)
     assert rows(engine, "jobs")[0]["status"] == "done"
     assert rows(engine, "parsed") == [imported]
     assert rows(engine, "stream_events") == [{"id": 1, "parse_id": imported["id"]}]
@@ -288,14 +288,14 @@ def test_leading_zeros_are_valid_including_long_positions(engine, client):
 
 def test_multiline_stored_json_and_unicode_are_preserved(engine, client):
     job = enqueue(engine)
-    parsed = model()
-    info = parsed.info.model_copy(update={"version_parser": "caf\u00e9 \u2028 observatory"})
-    parsed = parsed.model_copy(update={"info": info})
-    payload = json.loads(parsed.to_json())
+    tcircular = model()
+    info = tcircular.info.model_copy(update={"version_parser": "caf\u00e9 \u2028 observatory"})
+    tcircular = tcircular.model_copy(update={"info": info})
+    payload = json.loads(tcircular.to_json())
     raw = json.dumps(payload, ensure_ascii=False, indent=2).replace("\n", "\r\n")
     with engine.begin() as connection:
-        store_parse(connection, job.circular_id, parsed, raw)
-    assert complete(engine, job, parsed)
+        store_parse(connection, job.circular_id, tcircular, raw)
+    assert complete(engine, job, tcircular)
     with client.stream("GET", "/v1/stream", headers={"Last-Event-ID": "0"}) as response:
         block = next(blocks(response))
         assert len(block) > 2
